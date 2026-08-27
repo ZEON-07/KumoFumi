@@ -216,9 +216,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
         try {
             const slug = formSlug;
-            const res = await fetch(API_BASE + `/api/form-stats?id=${slug}`);
-            if (res.ok) {
-                const { count } = await res.json();
+            const res = await axios.get(API_BASE + `/api/form-stats?id=${slug}`, {
+                validateStatus: () => true
+            });
+            if (res.status >= 200 && res.status < 300) {
+                const { count } = res.data;
                 if (count >= limit) {
                     enforceClosedUI("Form Limit Reached", "Thank you for your interest. This form is full.");
                 }
@@ -857,17 +859,16 @@ document.addEventListener("DOMContentLoaded", () => {
                         formData.append("file", file);
                         formData.append("upload_preset", preset);
 
-                        const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/upload`, {
-                            method: 'POST',
-                            body: formData
+                        const uploadRes = await axios.post(`https://api.cloudinary.com/v1_1/${cloudName}/upload`, formData, {
+                            validateStatus: () => true
                         });
 
-                        if (!uploadRes.ok) {
-                            const errData = await uploadRes.json().catch(()=>({}));
+                        if (uploadRes.status < 200 || uploadRes.status >= 300) {
+                            const errData = uploadRes.data || {};
                             console.error("Cloudinary Error:", errData);
                             throw new Error(errData.error?.message || "File upload failed. Ensure your Cloudinary Preset is 'Unsigned'.");
                         }
-                        const uploadResult = await uploadRes.json();
+                        const uploadResult = uploadRes.data;
                         fileUrls[field.id] = uploadResult.secure_url;
                     }
                 }
@@ -901,13 +902,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 reqHeaders['X-Device-Fingerprint'] = window.deviceFingerprint;
             }
 
-            const res = await fetch(API_BASE + `/api/forms/${slug}/submit`, {
-                method: 'POST',
+            const res = await axios.post(API_BASE + `/api/forms/${slug}/submit`, formData, {
                 headers: reqHeaders,
-                body: JSON.stringify(formData)
+                validateStatus: () => true
             });
 
-            const result = await res.json();
+            const result = res.data;
 
             if (res.status === 403) {
                 alert(`Cannot Submit: ${result.error || "Form is closed"}`);
@@ -915,7 +915,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 return;
             }
 
-            if (!res.ok) throw new Error(result.error || "Submission failed");
+            if (res.status < 200 || res.status >= 300) throw new Error(result.error || "Submission failed");
 
             const headerCard = document.getElementById("formHeaderCard");
             if (headerCard) headerCard.style.display = "none";

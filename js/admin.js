@@ -213,14 +213,14 @@ document.addEventListener("DOMContentLoaded", () => {
         submitPasswordBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating...';
         passwordError.style.display = "none";
 
-        const res = await fetch(API_BASE + "/api/admin/password", {
+        const res = await axios(API_BASE + "/api/admin/password", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ newPassword: newPwd })
+          data: JSON.stringify({ newPassword: newPwd })
         });
 
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to update password");
+        const data = res.data;
+        if ((res.status < 200 || res.status >= 300)) throw new Error(data.error || "Failed to update password");
 
         alert("Password updated successfully! Please log in again with your new password.");
         closePasswordModal();
@@ -236,11 +236,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Standardized API Fetch with Auth
-  const originalFetch = window.fetch;
-  window.fetch = function (url, options = {}) {
+  // Standardized API Axios with Auth
+  axios.interceptors.request.use(config => {
     const token = localStorage.getItem("adminToken");
-    const urlString = url.toString();
-    // Only inject token for our own API calls, bypass for Cloudinary/external to prevent CORS errors
+    const urlString = config.url || "";
     const isOurApi =
       urlString.startsWith(API_BASE) ||
       urlString.startsWith("/") ||
@@ -249,33 +248,33 @@ document.addEventListener("DOMContentLoaded", () => {
       urlString.includes("127.0.0.1");
 
     if (token && isOurApi && !urlString.includes("cloudinary.com")) {
-      options.headers = {
-        ...options.headers,
-        Authorization: `Bearer ${token}`,
-      };
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
     }
-    return originalFetch(url, options).then((response) => {
-      if (response.status === 401) {
-        // Ignore 401 on login attempts (obviously)
-        if (!url.toString().includes("/api/login")) {
-          console.warn("Session expired (401). Redirecting to login...");
-          localStorage.removeItem("adminToken");
-          localStorage.removeItem("adminRole");
-          localStorage.removeItem("adminUsername");
-          // Store current URL to redirect back after login if possible
-          sessionStorage.setItem(
-            "redirectAfterLogin",
-            window.location.pathname + window.location.search,
-          );
-          window.location.href = "index.html?expired=true";
-        }
+    // mirror fetch behavior of not throwing on error status
+    config.validateStatus = () => true;
+    return config;
+  });
+
+  axios.interceptors.response.use(response => {
+    if (response.status === 401) {
+      if (!response.config.url.includes("/api/login")) {
+        console.warn("Session expired (401). Redirecting to login...");
+        localStorage.removeItem("adminToken");
+        localStorage.removeItem("adminRole");
+        localStorage.removeItem("adminUsername");
+        sessionStorage.setItem(
+          "redirectAfterLogin",
+          window.location.pathname + window.location.search
+        );
+        window.location.href = "index.html?expired=true";
       }
-      if (response.status === 403 && !url.toString().includes("/api/login")) {
-        console.error("Access restricted (403).");
-      }
-      return response;
-    });
-  };
+    }
+    if (response.status === 403 && !response.config.url.includes("/api/login")) {
+      console.error("Access restricted (403).");
+    }
+    return response;
+  });
 
   // Initialize
   loadFormsFromBackend();
@@ -851,15 +850,15 @@ document.addEventListener("DOMContentLoaded", () => {
         refreshBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
       }
 
-      const res = await fetch(API_BASE + "/api/forms/library/all");
+      const res = await axios(API_BASE + "/api/forms/library/all");
 
-      if (!res.ok) {
+      if ((res.status < 200 || res.status >= 300)) {
         throw new Error(
           `Failed to load forms: ${res.status} ${res.statusText}`,
         );
       }
 
-      backendForms = await res.json();
+      backendForms = res.data;
       renderLibrary();
     } catch (err) {
       console.error("Could not load forms from backend:", err);
@@ -900,13 +899,13 @@ document.addEventListener("DOMContentLoaded", () => {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
       }
 
-      const res = await fetch(API_BASE + `/api/forms/${form.slug}/status`, {
+      const res = await axios(API_BASE + `/api/forms/${form.slug}/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
+        data: JSON.stringify({ status: newStatus }),
       });
 
-      if (!res.ok) throw new Error(`Failed to update status: ${res.status}`);
+      if ((res.status < 200 || res.status >= 300)) throw new Error(`Failed to update status: ${res.status}`);
 
       await loadFormsFromBackend();
     } catch (err) {
@@ -934,13 +933,13 @@ document.addEventListener("DOMContentLoaded", () => {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
       }
 
-      const res = await fetch(API_BASE + "/api/forms/delete", {
+      const res = await axios(API_BASE + "/api/forms/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug: form.slug }),
+        data: JSON.stringify({ slug: form.slug }),
       });
 
-      if (!res.ok) {
+      if ((res.status < 200 || res.status >= 300)) {
         throw new Error(`Failed to delete: ${res.status}`);
       }
 
@@ -2134,13 +2133,13 @@ document.addEventListener("DOMContentLoaded", () => {
           // UPDATE existing form
           console.log("Updating form:", currentFormId);
           const token = localStorage.getItem("adminToken");
-          response = await fetch(`${API_BASE}/api/forms/${currentFormId}`, {
+          response = await axios(`${API_BASE}/api/forms/${currentFormId}`, {
             method: "PUT",
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify(payload),
+            data: JSON.stringify(payload),
           });
         } else {
           // CREATE new form
@@ -2158,22 +2157,22 @@ document.addEventListener("DOMContentLoaded", () => {
               : null,
           };
 
-          response = await fetch(`${API_BASE}/api/forms`, {
+          response = await axios(`${API_BASE}/api/forms`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify(createPayload),
+            data: JSON.stringify(createPayload),
           });
         }
 
-        if (!response.ok) {
+        if ((response.status < 200 || response.status >= 300)) {
           let errorMessage = "Failed to save form";
           try {
             const contentType = response.headers.get("content-type");
             if (contentType && contentType.includes("application/json")) {
-              const errorData = await response.json();
+              const errorData = response.data;
               errorMessage = errorData.error || errorMessage;
             } else {
               errorMessage = (await response.text()) || errorMessage;
@@ -2184,7 +2183,7 @@ document.addEventListener("DOMContentLoaded", () => {
           throw new Error(errorMessage);
         }
 
-        const result = await response.json();
+        const result = response.data;
 
         // Update current form ID and slug after save
         currentFormId = result.id;
@@ -2327,16 +2326,16 @@ document.addEventListener("DOMContentLoaded", () => {
         formData.append("file", file);
         formData.append("upload_preset", currentDesign.cloudinary.preset);
 
-        const res = await fetch(
+        const res = await axios(
           `https://api.cloudinary.com/v1_1/${currentDesign.cloudinary.cloudName}/upload`,
           {
             method: "POST",
-            body: formData,
+            data: formData,
           },
         );
 
-        if (!res.ok) throw new Error("Cloudinary upload failed");
-        const data = await res.json();
+        if ((res.status < 200 || res.status >= 300)) throw new Error("Cloudinary upload failed");
+        const data = res.data;
         return data.secure_url; // Return URL
       } catch (err) {
         console.error("Cloudinary upload error:", err);
@@ -2517,9 +2516,9 @@ document.addEventListener("DOMContentLoaded", () => {
       );
 
       if (!form) {
-        const formRes = await fetch(`${API_BASE}/api/forms/${formSlug}`);
-        if (!formRes.ok) throw new Error("Form not found");
-        form = await formRes.json();
+        const formRes = await axios(`${API_BASE}/api/forms/${formSlug}`);
+        if ((formRes.status < 200 || formRes.status >= 300)) throw new Error("Form not found");
+        form = formRes.data;
       }
 
       // STRICT SCHEMA: Get all fields that are not static text/display
@@ -2603,9 +2602,9 @@ document.addEventListener("DOMContentLoaded", () => {
       );
 
       if (!form) {
-        const formRes = await fetch(`${API_BASE}/api/forms/${formSlug}`);
-        if (!formRes.ok) throw new Error("Form not found");
-        form = await formRes.json();
+        const formRes = await axios(`${API_BASE}/api/forms/${formSlug}`);
+        if ((formRes.status < 200 || formRes.status >= 300)) throw new Error("Form not found");
+        form = formRes.data;
       }
 
       const formFields = (form.config || form.fields || []).filter(
@@ -2678,9 +2677,9 @@ document.addEventListener("DOMContentLoaded", () => {
       );
 
       if (!form) {
-        const formRes = await fetch(`${API_BASE}/api/forms/${formSlug}`);
-        if (!formRes.ok) throw new Error("Form not found");
-        form = await formRes.json();
+        const formRes = await axios(`${API_BASE}/api/forms/${formSlug}`);
+        if ((formRes.status < 200 || formRes.status >= 300)) throw new Error("Form not found");
+        form = formRes.data;
       }
 
       const formFields = (form.config || form.fields || []).filter(
@@ -3264,13 +3263,13 @@ document.addEventListener("DOMContentLoaded", () => {
         console.log(
           `[Responses] Form not in local cache, fetching from API...`,
         );
-        const formRes = await fetch(`${API_BASE}/api/forms/${slug}`);
-        if (!formRes.ok) {
+        const formRes = await axios(`${API_BASE}/api/forms/${slug}`);
+        if ((formRes.status < 200 || formRes.status >= 300)) {
           throw new Error(
             `Form not found: ${formRes.status} ${formRes.statusText}`,
           );
         }
-        form = await formRes.json();
+        form = formRes.data;
       }
 
       // Extract form fields (handle both 'config' and 'fields' property names)
@@ -3282,13 +3281,13 @@ document.addEventListener("DOMContentLoaded", () => {
         '<i class="fa-solid fa-spinner fa-spin"></i> Loading responses...';
 
       // 2. Fetch responses
-      const respRes = await fetch(`${API_BASE}/api/forms/${slug}/responses`);
-      if (!respRes.ok) {
+      const respRes = await axios(`${API_BASE}/api/forms/${slug}/responses`);
+      if ((respRes.status < 200 || respRes.status >= 300)) {
         throw new Error(
           `Failed to fetch responses: ${respRes.status} ${respRes.statusText}`,
         );
       }
-      const responses = await respRes.json();
+      const responses = respRes.data;
 
       // Store for filters and exports
       currentResponses = responses;
@@ -3460,7 +3459,7 @@ document.addEventListener("DOMContentLoaded", () => {
             btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
 
             const token = localStorage.getItem("adminToken");
-            const res = await fetch(
+            const res = await axios(
               `${API_BASE}/api/forms/${currentFormSlug}/responses/${responseId}`,
               {
                 method: "DELETE",
@@ -3470,7 +3469,7 @@ document.addEventListener("DOMContentLoaded", () => {
               },
             );
 
-            if (!res.ok) throw new Error("Failed to delete response");
+            if ((res.status < 200 || res.status >= 300)) throw new Error("Failed to delete response");
 
             // Refresh table
             openResponsesPanel(currentFormSlug);
@@ -3540,8 +3539,8 @@ document.addEventListener("DOMContentLoaded", () => {
       // Get schema fields to find name
       let formFields = [];
       try {
-        const res = await fetch(`${API_BASE}/api/forms/${currentFormSlug}`);
-        const form = await res.json();
+        const res = await axios(`${API_BASE}/api/forms/${currentFormSlug}`);
+        const form = res.data;
         formFields = form.config || form.fields || [];
       } catch (e) {
         console.warn("Could not fetch schema for naming", e);
@@ -3558,14 +3557,14 @@ document.addEventListener("DOMContentLoaded", () => {
         const url = response.data[fieldId];
         try {
           // Fetch blob with CORS safeguards
-          const res = await fetch(url, {
+          const res = await axios(url, { responseType: "blob", 
             mode: "cors",
             credentials: "omit",
             cache: "no-cache",
           });
-          if (!res.ok)
+          if ((res.status < 200 || res.status >= 300))
             throw new Error(`Failed to fetch ${url} (Status: ${res.status})`);
-          const blob = await res.blob();
+          const blob = res.data;
 
           // Use new naming logic
           const displayName = getDisplayFilename(url, response, formFields);
@@ -3751,7 +3750,7 @@ document.addEventListener("DOMContentLoaded", () => {
           '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
 
         const token = localStorage.getItem("adminToken");
-        const res = await fetch(
+        const res = await axios(
           `${API_BASE}/api/forms/${currentFormSlug}/responses/${response.id}`,
           {
             method: "PUT",
@@ -3759,11 +3758,11 @@ document.addEventListener("DOMContentLoaded", () => {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
             },
-            body: JSON.stringify({ data: newData }),
+            data: JSON.stringify({ data: newData }),
           },
         );
 
-        if (!res.ok) throw new Error("Failed to update response");
+        if ((res.status < 200 || res.status >= 300)) throw new Error("Failed to update response");
 
         modal.classList.remove("show");
         openResponsesPanel(currentFormSlug); // Refresh table
@@ -3843,7 +3842,7 @@ document.addEventListener("DOMContentLoaded", () => {
             '<i class="fa-solid fa-spinner fa-spin"></i> Clearing...';
 
           const token = localStorage.getItem("adminToken");
-          const res = await fetch(
+          const res = await axios(
             `${API_BASE}/api/forms/${currentFormSlug}/responses`,
             {
               method: "DELETE",
@@ -3853,7 +3852,7 @@ document.addEventListener("DOMContentLoaded", () => {
             },
           );
 
-          if (!res.ok) throw new Error("Failed to clear responses");
+          if ((res.status < 200 || res.status >= 300)) throw new Error("Failed to clear responses");
 
           alert("All responses have been cleared.");
           openResponsesPanel(currentFormSlug);
@@ -3884,14 +3883,14 @@ document.addEventListener("DOMContentLoaded", () => {
       document.body.appendChild(toast);
 
       // Use CORS mode 'cors' and 'omit' credentials to avoid opaque responses if possible
-      const res = await fetch(url, {
+      const res = await axios(url, { responseType: "blob", 
         mode: "cors",
         credentials: "omit",
         cache: "no-cache",
       });
-      if (!res.ok) throw new Error("Failed to fetch file");
+      if ((res.status < 200 || res.status >= 300)) throw new Error("Failed to fetch file");
 
-      const blob = await res.blob();
+      const blob = res.data;
 
       // Extract filename
       let filename = forcedName;
@@ -4057,9 +4056,9 @@ document.addEventListener("DOMContentLoaded", () => {
       '<p style="color:var(--text-muted); text-align:center; padding:20px 0;"><i class="fa-solid fa-spinner fa-spin"></i> Loading\u2026</p>';
 
     try {
-      const res = await fetch(API_BASE + "/api/admin/users");
-      if (!res.ok) throw new Error(`Failed to load users: ${res.status}`);
-      const users = await res.json();
+      const res = await axios(API_BASE + "/api/admin/users");
+      if ((res.status < 200 || res.status >= 300)) throw new Error(`Failed to load users: ${res.status}`);
+      const users = res.data;
       currentTeamMembers = users;
       renderAdminUsers(currentTeamMembers);
     } catch (err) {
@@ -4162,14 +4161,14 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     try {
-      const res = await fetch(API_BASE + "/api/admin/users", {
+      const res = await axios(API_BASE + "/api/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        data: JSON.stringify({ username, password }),
       });
-      const data = await res.json();
+      const data = res.data;
 
-      if (!res.ok) {
+      if ((res.status < 200 || res.status >= 300)) {
         showTeamError(data.error || "Failed to create user.");
         return;
       }
@@ -4215,11 +4214,11 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     try {
-      const res = await fetch(API_BASE + `/api/admin/users/${id}`, {
+      const res = await axios(API_BASE + `/api/admin/users/${id}`, {
         method: "DELETE",
       });
-      if (!res.ok) {
-        const data = await res.json();
+      if ((res.status < 200 || res.status >= 300)) {
+        const data = res.data;
         alert(data.error || "Failed to remove user.");
         if (btn) {
           btn.disabled = false;

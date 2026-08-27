@@ -15,9 +15,11 @@ import { API_BASE } from "./api.js";
 
         try {
             console.log("Fetching form config from backend for:", identifier);
-            const res = await fetch(`${API_BASE}/api/forms/${identifier}`);
-            if (res.ok) {
-                savedForm = await res.json();
+            const res = await axios.get(`${API_BASE}/api/forms/${identifier}`, {
+                validateStatus: () => true
+            });
+            if (res.status >= 200 && res.status < 300) {
+                savedForm = res.data;
             } else {
                 console.error("Form not found in backend:", res.status);
             }

@@ -31,15 +31,13 @@ document.addEventListener("DOMContentLoaded", () => {
             const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
             const apiBase = isLocal ? "http://127.0.0.1:8787" : "https://custom-forms-api.mr-adhi125.workers.dev";
             
-            const res = await fetch(`${apiBase}/api/login`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload)
+            const res = await axios.post(`${apiBase}/api/login`, payload, {
+                validateStatus: () => true
             });
 
-            const data = await res.json();
+            const data = res.data;
 
-            if (!res.ok) {
+            if (res.status < 200 || res.status >= 300) {
                 showError(data.error || "Invalid credentials. Please try again.");
                 return;
             }
