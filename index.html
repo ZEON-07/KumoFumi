@@ -2,12 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:8787 https://custom-forms-api.mr-adhi125.workers.dev https://cloudflareinsights.com;"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; connect-src 'self' http://127.0.0.1:8787 https://custom-forms-api.mr-adhi125.workers.dev https://cloudflareinsights.com https://cdn.jsdelivr.net;"
     />
-    <title>KumoFumi | Admin Login</title>
+    <title>KumoFumi | Sign In & Create Account</title>
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
       rel="stylesheet"
@@ -17,273 +18,446 @@
       href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
     />
     <link rel="stylesheet" href="css/dialogs.css" />
+    <link rel="stylesheet" href="css/admin.css" />
+    <link rel="stylesheet" href="css/auth.css" />
     <script src="js/dialogs.js"></script>
     <script src="js/dark-mode.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
-    <link rel="stylesheet" href="css/admin.css" />
-    <style>
-      body {
-        font-family: "Inter", sans-serif;
-        background-color: var(--bg-body, #f3f4f6);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        min-height: 100vh;
-        margin: 0;
-        color: var(--text-main, #1f2937);
-        position: relative;
-      }
-
-      .theme-toggle-container {
-        position: absolute;
-        top: 20px;
-        right: 20px;
-      }
-
-      .theme-toggle-btn {
-        background: var(--bg-card, #ffffff);
-        border: 1px solid var(--border, #e5e7eb);
-        color: var(--text-muted, #6b7280);
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 1.1rem;
-        transition: all 0.2s;
-        box-shadow: var(--shadow-sm);
-      }
-
-      .theme-toggle-btn:hover {
-        color: var(--primary, #2563eb);
-        background: var(--bg-secondary);
-        transform: translateY(-2px);
-      }
-
-      .login-card {
-        background-color: var(--bg-card, #ffffff);
-        padding: 40px;
-        border-radius: var(--radius, 8px);
-        box-shadow: var(--shadow-md, 0 4px 6px rgba(0, 0, 0, 0.1));
-        width: 100%;
-        max-width: 400px;
-        border: 1px solid var(--border, #e5e7eb);
-      }
-
-      .login-header {
-        text-align: center;
-        margin-bottom: 30px;
-      }
-
-      .login-title {
-        font-size: 1.5rem;
-        font-weight: 700;
-        margin-bottom: 8px;
-        color: var(--text-main);
-      }
-
-      .login-subtitle {
-        font-size: 0.9rem;
-        color: var(--text-muted, #6b7280);
-      }
-
-      .form-group {
-        margin-bottom: 20px;
-      }
-
-      .form-group label {
-        display: block;
-        margin-bottom: 8px;
-        font-weight: 500;
-        font-size: 0.9rem;
-      }
-
-      .form-group input {
-        width: 100%;
-        padding: 12px;
-        border: 1px solid var(--border, #e5e7eb);
-        border-radius: var(--radius, 8px);
-        font-size: 1rem;
-        background-color: var(--input-bg, #ffffff);
-        color: var(--text-main);
-        transition: border-color 0.2s;
-        box-sizing: border-box;
-      }
-
-      .form-group input:focus {
-        outline: none;
-        border-color: var(--primary, #2563eb);
-        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
-      }
-
-      .btn-login {
-        width: 100%;
-        padding: 12px;
-        background-color: var(--primary, #2563eb);
-        color: white;
-        border: none;
-        border-radius: var(--radius, 8px);
-        font-size: 1rem;
-        font-weight: 600;
-        cursor: pointer;
-        transition:
-          background-color 0.2s,
-          opacity 0.2s;
-      }
-
-      .btn-login:hover:not(:disabled) {
-        background-color: var(--primary-hover, #1d4ed8);
-      }
-
-      .btn-login:disabled {
-        opacity: 0.65;
-        cursor: not-allowed;
-      }
-
-      .error-msg {
-        background-color: rgba(220, 38, 38, 0.1);
-        color: var(--danger, #dc2626);
-        padding: 10px;
-        border-radius: var(--radius, 8px);
-        text-align: center;
-        margin-bottom: 20px;
-        font-size: 0.85rem;
-        border: 1px solid rgba(220, 38, 38, 0.2);
-        display: none;
-      }
-
-      .session-msg {
-        background-color: rgba(234, 179, 8, 0.1);
-        color: #b45309;
-        padding: 10px;
-        border-radius: var(--radius, 8px);
-        text-align: center;
-        margin-bottom: 20px;
-        font-size: 0.85rem;
-        border: 1px solid rgba(234, 179, 8, 0.3);
-        display: none;
-      }
-
-      .login-footer {
-        margin-top: 30px;
-        text-align: center;
-        font-size: 0.8rem;
-        color: var(--text-muted);
-      }
-    </style>
   </head>
 
-  <body>
-    <div class="theme-toggle-container">
+  <body class="auth-page">
+    <!-- Header with Theme Toggle -->
+    <header class="auth-header-bar">
       <button
         id="themeToggle"
-        class="theme-toggle-btn"
+        class="auth-theme-toggle"
         aria-label="Toggle Dark Mode"
+        title="Toggle Theme"
       >
         <i class="fa-solid fa-moon"></i>
       </button>
+    </header>
+
+    <!-- Session Alert Banner -->
+    <div class="auth-banner-container">
+      <div id="sessionAlert" class="session-alert" role="alert">
+        <i class="fa-solid fa-clock"></i>
+        <span>Your session has expired. Please sign in again to continue.</span>
+      </div>
     </div>
 
-    <div class="login-card">
-      <div class="login-header">
-        <h1 class="login-title">Admin Login</h1>
-        <p class="login-subtitle">Enter your password to access the panel</p>
-      </div>
-
-      <div id="sessionMsg" class="session-msg">
-        <i class="fa-solid fa-clock"></i> Your session has expired. Please log
-        in again.
-      </div>
-
-      <div id="errorMsg" class="error-msg">Invalid password</div>
-
-      <form id="loginForm">
-        <div class="form-group">
-          <label for="username">Username</label>
-          <input
-            type="text"
-            id="username"
-            placeholder="Enter username"
-            autocomplete="username"
-            spellcheck="false"
-          />
-          <p
-            style="
-              margin: 6px 0 0;
-              font-size: 0.78rem;
-              color: var(--text-muted);
-            "
-          >
-            <i class="fa-solid fa-shield-halved" style="margin-right: 4px"></i
-            >Super Admin? Leave username blank.
+    <!-- Centered Authentication Card with Sliding Overlay -->
+    <main id="authCard" class="auth-container">
+      <!-- 1. Sign In Form Panel (Left) -->
+      <section class="form-panel sign-in-panel" aria-label="Sign In Section">
+        <form id="signInForm" class="auth-form" novalidate>
+          <h1 class="auth-title">Sign In</h1>
+          <p class="auth-subtitle">
+            Enter your username and password to continue
           </p>
-        </div>
-        <div class="form-group">
-          <label for="password">Password</label>
-          <div style="position: relative">
-            <input
-              type="password"
-              id="password"
-              required
-              placeholder="Enter password"
-              autocomplete="current-password"
-              style="padding-right: 40px"
-            />
-            <button
-              type="button"
-              aria-label="Toggle password visibility"
-              style="
-                position: absolute;
-                right: 10px;
-                top: 50%;
-                transform: translateY(-50%);
-                background: none;
-                border: none;
-                color: var(--text-muted);
-                cursor: pointer;
-                padding: 4px;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-              "
-              onclick="
-                const input = this.previousElementSibling;
-                input.type = input.type === 'password' ? 'text' : 'password';
-                this.firstElementChild.classList.toggle('fa-eye');
-                this.firstElementChild.classList.toggle('fa-eye-slash');
-              "
-            >
-              <i class="fa-solid fa-eye"></i>
+
+          <div
+            id="signInAlert"
+            class="form-alert-box"
+            role="alert"
+            aria-live="polite"
+          ></div>
+
+          <!-- Username or Email Input (Optional for Super Admin) -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="text"
+                id="signInUsername"
+                class="input-field"
+                placeholder="Username or Email"
+                autocomplete="username"
+                spellcheck="false"
+                aria-label="Username or Email"
+              />
+            </div>
+            <span
+              id="signInUsernameError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Password Input with Show/Hide Toggle -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="password"
+                id="signInPassword"
+                class="input-field"
+                placeholder="Password"
+                autocomplete="current-password"
+                required
+                aria-label="Password"
+                style="padding-right: 42px"
+              />
+              <button
+                type="button"
+                id="signInPasswordToggle"
+                class="password-toggle-btn"
+                aria-label="Toggle password visibility"
+                title="Toggle visibility"
+              >
+                <i class="fa-solid fa-eye"></i>
+              </button>
+            </div>
+            <span
+              id="signInPasswordError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <button
+            type="button"
+            id="forgotPasswordLink"
+            class="forgot-password-link"
+          >
+            Forgot Password?
+          </button>
+
+          <button type="submit" id="signInBtn" class="btn-auth-primary">
+            Sign In
+          </button>
+        </form>
+      </section>
+
+      <!-- 2. Create Account Form Panel (Right / Sliding) -->
+      <section
+        class="form-panel sign-up-panel"
+        aria-label="Create Account Section"
+        aria-hidden="true"
+      >
+        <form id="signUpForm" class="auth-form" novalidate>
+          <h2 class="auth-title">Create Account</h2>
+          <p class="auth-subtitle">Sign up for a free Zeon Forms account</p>
+
+          <div
+            id="signUpAlert"
+            class="form-alert-box"
+            role="alert"
+            aria-live="polite"
+          ></div>
+
+          <!-- Name Input -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="text"
+                id="signUpName"
+                class="input-field"
+                placeholder="Full Name"
+                autocomplete="name"
+                required
+                aria-label="Full Name"
+              />
+            </div>
+            <span
+              id="signUpNameError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Username Input -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="text"
+                id="signUpUsername"
+                class="input-field"
+                placeholder="Choose Username (3–32 chars)"
+                autocomplete="username"
+                spellcheck="false"
+                required
+                aria-label="Username"
+              />
+            </div>
+            <span
+              id="signUpUsernameError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Email Input -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="email"
+                id="signUpEmail"
+                class="input-field"
+                placeholder="Email Address"
+                autocomplete="email"
+                required
+                aria-label="Email Address"
+              />
+            </div>
+            <span
+              id="signUpEmailError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Password Input with Show/Hide Toggle -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="password"
+                id="signUpPassword"
+                class="input-field"
+                placeholder="Password (min. 8 chars, letters & numbers)"
+                autocomplete="new-password"
+                required
+                aria-label="Password"
+                style="padding-right: 42px"
+              />
+              <button
+                type="button"
+                id="signUpPasswordToggle"
+                class="password-toggle-btn"
+                aria-label="Toggle password visibility"
+                title="Toggle visibility"
+              >
+                <i class="fa-solid fa-eye"></i>
+              </button>
+            </div>
+            <span
+              id="signUpPasswordError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Confirm Password Input with Show/Hide Toggle -->
+          <div class="input-group">
+            <div class="input-wrapper">
+              <input
+                type="password"
+                id="signUpConfirmPassword"
+                class="input-field"
+                placeholder="Confirm Password"
+                autocomplete="new-password"
+                required
+                aria-label="Confirm Password"
+                style="padding-right: 42px"
+              />
+              <button
+                type="button"
+                id="signUpConfirmPasswordToggle"
+                class="password-toggle-btn"
+                aria-label="Toggle password visibility"
+                title="Toggle visibility"
+              >
+                <i class="fa-solid fa-eye"></i>
+              </button>
+            </div>
+            <span
+              id="signUpConfirmPasswordError"
+              class="field-error-msg"
+              aria-live="polite"
+            ></span>
+          </div>
+
+          <!-- Terms & Conditions Checkbox -->
+          <div class="terms-agreement-group">
+            <input type="checkbox" id="signUpTerms" required />
+            <label for="signUpTerms">
+              I agree to the <a href="javascript:void(0)" id="termsLink">Terms of Service</a> and <a href="javascript:void(0)" id="privacyLink">Privacy Policy</a>.
+            </label>
+          </div>
+          <span
+            id="signUpTermsError"
+            class="field-error-msg"
+            style="margin-top: -8px; margin-bottom: 8px; width: 100%; text-align: left;"
+            aria-live="polite"
+          ></span>
+
+          <button type="submit" id="signUpBtn" class="btn-auth-primary">
+            Create Free Account
+          </button>
+        </form>
+      </section>
+
+      <!-- 3. Animated Overlay Panel -->
+      <aside class="overlay-container" aria-label="Authentication switcher">
+        <div class="overlay">
+          <!-- Left Overlay Panel (Shown in Sign Up mode) -->
+          <div class="overlay-panel overlay-left" aria-hidden="true">
+            <h2 class="overlay-title">Welcome Back</h2>
+            <p class="overlay-desc">
+              Already have an account? Sign in to continue.
+            </p>
+            <button type="button" id="toSignInBtn" class="btn-overlay-ghost">
+              Sign In
+            </button>
+          </div>
+
+          <!-- Right Overlay Panel (Shown in Sign In mode) -->
+          <div class="overlay-panel overlay-right" aria-hidden="false">
+            <h2 class="overlay-title">Hello World</h2>
+            <p class="overlay-desc">Sign up now and enjoy our site</p>
+            <button type="button" id="toSignUpBtn" class="btn-overlay-ghost">
+              Sign Up
             </button>
           </div>
         </div>
-        <button type="submit" class="btn-login" id="loginBtn">Login</button>
-      </form>
+      </aside>
+    </main>
 
-      <div class="login-footer">
-        <p>
-          &copy; <span id="currentYear"></span> KumoFumi Cloud Forms by Zeon.
-          All rights reserved.
-        </p>
+    <!-- Forgot Password Modal -->
+    <div id="forgotPasswordModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="forgotPasswordTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="forgotPasswordTitle">
+            <i class="fa-solid fa-key" style="color: var(--primary);"></i> Reset Password
+          </h3>
+          <button type="button" id="closeForgotPasswordBtn" class="icon-btn" aria-label="Close modal">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size: 0.9rem; color: var(--text-muted); margin: 0 0 16px; line-height: 1.5;">
+            Enter the username or email address associated with your account, and we'll send a password reset link to your email.
+          </p>
+
+          <div id="forgotPasswordAlert" class="form-alert-box" role="alert" style="display: none;"></div>
+
+          <form id="forgotPasswordForm" novalidate>
+            <div class="input-group">
+              <div class="input-wrapper">
+                <input
+                  type="text"
+                  id="forgotPasswordIdentifier"
+                  class="input-field"
+                  placeholder="Username or Email Address"
+                  autocomplete="username"
+                  required
+                  aria-label="Username or Email"
+                />
+              </div>
+              <span id="forgotPasswordError" class="field-error-msg" aria-live="polite"></span>
+            </div>
+
+            <div style="display: flex; gap: 10px; margin-top: 14px;">
+              <button type="submit" id="forgotPasswordSubmitBtn" class="btn-auth-primary" style="flex: 1; margin: 0;">
+                Send Reset Link
+              </button>
+              <button type="button" id="cancelForgotPasswordBtn" style="margin: 0; padding: 12px 18px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-secondary, rgba(0,0,0,0.05)); color: var(--text-main); font-weight: 600; cursor: pointer;">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
+
+    <!-- Reset Password Modal -->
+    <div id="resetPasswordModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="resetPasswordTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="resetPasswordTitle">
+            <i class="fa-solid fa-lock" style="color: var(--primary);"></i> Set New Password
+          </h3>
+          <button type="button" id="closeResetPasswordBtn" class="icon-btn" aria-label="Close modal">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size: 0.9rem; color: var(--text-muted); margin: 0 0 16px; line-height: 1.5;">
+            Choose a strong password with at least 8 characters, containing letters and at least one number or symbol.
+          </p>
+
+          <div id="resetPasswordAlert" class="form-alert-box" role="alert" style="display: none;"></div>
+
+          <form id="resetPasswordForm" novalidate>
+            <input type="hidden" id="resetPasswordToken" value="" />
+
+            <!-- New Password Input -->
+            <div class="input-group">
+              <div class="input-wrapper">
+                <input
+                  type="password"
+                  id="newResetPassword"
+                  class="input-field"
+                  placeholder="New Password"
+                  autocomplete="new-password"
+                  required
+                  style="padding-right: 42px;"
+                  aria-label="New Password"
+                />
+                <button
+                  type="button"
+                  id="newResetPasswordToggle"
+                  class="password-toggle-btn"
+                  aria-label="Show password"
+                >
+                  <i class="fa-regular fa-eye"></i>
+                </button>
+              </div>
+              <span id="newResetPasswordError" class="field-error-msg" aria-live="polite"></span>
+            </div>
+
+            <!-- Confirm Password Input -->
+            <div class="input-group">
+              <div class="input-wrapper">
+                <input
+                  type="password"
+                  id="confirmResetPassword"
+                  class="input-field"
+                  placeholder="Confirm New Password"
+                  autocomplete="new-password"
+                  required
+                  style="padding-right: 42px;"
+                  aria-label="Confirm New Password"
+                />
+                <button
+                  type="button"
+                  id="confirmResetPasswordToggle"
+                  class="password-toggle-btn"
+                  aria-label="Show password"
+                >
+                  <i class="fa-regular fa-eye"></i>
+                </button>
+              </div>
+              <span id="confirmResetPasswordError" class="field-error-msg" aria-live="polite"></span>
+            </div>
+
+            <button type="submit" id="resetPasswordSubmitBtn" class="btn-auth-primary" style="margin-top: 10px;">
+              Update Password
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile / Tablet Switcher Bar -->
+    <div class="mobile-switch-container">
+      <span id="mobileSwitchText">Don't have an account?</span>
+      <button type="button" id="mobileSwitchBtn" class="mobile-switch-btn">
+        Sign Up
+      </button>
+    </div>
+
+    <!-- Footer -->
+    <footer class="auth-footer">
+      <p>
+        &copy; <span id="currentYear"></span> KumoFumi Cloud Forms by Zeon. All
+        rights reserved.
+      </p>
+    </footer>
 
     <script>
       document.getElementById("currentYear").textContent =
         new Date().getFullYear();
-
-      // Show session expired message if redirected with ?expired=true
-      if (
-        new URLSearchParams(window.location.search).get("expired") === "true"
-      ) {
-        const msg = document.getElementById("sessionMsg");
-        if (msg) msg.style.display = "block";
-      }
     </script>
-    <script src="js/form-login.js"></script>
+    <script type="module" src="js/form-login.js"></script>
 
     <!-- Cloudflare Web Analytics -->
     <script
@@ -291,6 +465,5 @@
       src="https://static.cloudflareinsights.com/beacon.min.js"
       data-cf-beacon='{"token":"5e14be0ce2a64512bbed77fddf2df12d"}'
     ></script>
-    <!-- End Cloudflare Web Analytics -->
   </body>
 </html>

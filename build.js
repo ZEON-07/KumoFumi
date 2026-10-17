@@ -22,19 +22,18 @@ async function build() {
 
         const obfuscationResult = JavaScriptObfuscator.obfuscate(content, {
             compact: true,
-            controlFlowFlattening: true,
-            controlFlowFlatteningThreshold: 0.75,
-            numbersToExpressions: true,
+            controlFlowFlattening: false,
+            numbersToExpressions: false,
             simplify: true,
             stringArray: true,
             stringArrayEncoding: ['base64'],
-            stringArrayThreshold: 0.75,
-            splitStrings: true,
+            stringArrayThreshold: 0.5,
+            splitStrings: false,
             unicodeEscapeSequence: false,
             renameGlobals: false,
-            selfDefending: true,
-            debugProtection: true,
-            debugProtectionInterval: 4000
+            selfDefending: false,
+            debugProtection: false,
+            debugProtectionInterval: 0
         });
 
         const targetPath = path.join(distDir, file);
@@ -83,8 +82,15 @@ async function build() {
         await fs.writeFile(targetPath, minifiedHtml);
     }
 
-    // 5. Copy README/License if needed (Optional)
-    // await fs.copy('README.md', path.join(distDir, 'README.md'));
+    // 5. Copy Static Images and Favicon
+    if (await fs.pathExists('img')) {
+        await fs.copy('img', path.join(distDir, 'img'));
+        console.log('🖼️ Copied img/ directory.');
+    }
+    if (await fs.pathExists('favicon.ico')) {
+        await fs.copy('favicon.ico', path.join(distDir, 'favicon.ico'));
+        console.log('📌 Copied favicon.ico.');
+    }
 
     console.log('✅ Build Complete! Production assets are in dist/');
 }

@@ -1,5 +1,73 @@
 import { API_BASE } from "./api.js";
 
+// --- Rich Text Formatting Parser ---
+export function parseFormattedText(text) {
+  if (!text) return "";
+  if (typeof text !== "string") return String(text);
+
+  let clean = text
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+    .replace(/on\w+\s*=\s*(['"]).*?\1/gi, "")
+    .replace(/javascript:/gi, "");
+
+  clean = clean.replace(/\*\*(.*?)\*\*/g, "<b>$1</b>");
+  clean = clean.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<i>$2</i>");
+  clean = clean.replace(/__(.*?)__/g, "<u>$1</u>");
+  clean = clean.replace(/\n/g, "<br>");
+
+  return clean;
+}
+
+// --- Browser Identifier for Multiple Response Protection ---
+export function getOrCreateBrowserIdentifier() {
+  const STORAGE_KEY = "zeon_form_browser_id";
+  const COOKIE_NAME = "cf_forms_bid";
+
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored && stored.length >= 16) {
+      return stored;
+    }
+  } catch (e) {}
+
+  try {
+    const match = document.cookie.match(
+      new RegExp("(^|;\\s*)" + COOKIE_NAME + "=([^;]+)"),
+    );
+    if (match && match[2] && match[2].length >= 16) {
+      const val = decodeURIComponent(match[2]);
+      try {
+        localStorage.setItem(STORAGE_KEY, val);
+      } catch (e) {}
+      return val;
+    }
+  } catch (e) {}
+
+  let newId = "";
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    newId = crypto.randomUUID();
+  } else {
+    newId = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
+      /[xy]/g,
+      function (c) {
+        const r = (Math.random() * 16) | 0;
+        const v = c === "x" ? r : (r & 0x3) | 0x8;
+        return v.toString(16);
+      },
+    );
+  }
+
+  try {
+    localStorage.setItem(STORAGE_KEY, newId);
+  } catch (e) {}
+
+  try {
+    document.cookie = `${COOKIE_NAME}=${encodeURIComponent(newId)}; path=/; max-age=31536000; SameSite=Lax`;
+  } catch (e) {}
+
+  return newId;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     const form = document.getElementById("registrationForm");
     const container = document.getElementById("formFieldsContainer");
@@ -292,37 +360,41 @@ document.addEventListener("DOMContentLoaded", () => {
         currentSectionDiv.className = "form-section-page";
         container.appendChild(currentSectionDiv);
 
+        let sectionIndex = 1;
+        let questionNumber = 0;
+
         config.forEach(field => {
             if (field.type === 'success_link') return;
 
             if (field.type === 'section_break') {
+                sectionIndex++;
                 currentSectionDiv = document.createElement("div");
                 currentSectionDiv.className = "form-section-page";
                 currentSectionDiv.style.display = "none";
                 
-                if (field.label || field.description) {
-                    const header = document.createElement("div");
-                    header.className = "section-header";
-                    header.style.marginBottom = "25px";
-                    header.style.paddingBottom = "15px";
-                    header.style.borderBottom = "1px solid var(--theme-border)";
-                    
-                    if (field.label) {
-                        header.innerHTML += `<h2 style="font-size:1.5rem; color:var(--theme-text-main); margin:0 0 8px 0;">${field.label}</h2>`;
-                    }
-                    if (field.description) {
-                        header.innerHTML += `<p style="font-size:1rem; color:var(--theme-text-secondary); margin:0; white-space:pre-wrap;">${field.description}</p>`;
-                    }
-                    currentSectionDiv.appendChild(header);
+                const header = document.createElement("div");
+                header.className = "section-header-card";
+                let headerHtml = `<div class="section-indicator"><i class="fa-solid fa-layer-group"></i> Section ${sectionIndex}</div>`;
+                if (field.label) {
+                    headerHtml += `<h2 class="section-title">${field.label}</h2>`;
                 }
+                if (field.description) {
+                    headerHtml += `<div class="section-description">${parseFormattedText(field.description)}</div>`;
+                }
+                header.innerHTML = headerHtml;
+                currentSectionDiv.appendChild(header);
 
                 container.appendChild(currentSectionDiv);
                 return;
             }
 
+            const isQuestion = !['image', 'description', 'success_link'].includes(field.type);
+            if (isQuestion) questionNumber++;
+
             const wrapper = document.createElement("div");
-            wrapper.className = "form-group";
-            const isReq = field.required ? " *" : "";
+            wrapper.className = isQuestion ? "form-group question-card" : "form-group";
+            wrapper.id = `q_card_${field.id}`;
+            const isReq = field.required ? ' <span class="required-asterisk">*</span>' : "";
 
             if (field.type === 'image') {
                 const img = document.createElement("img");
@@ -339,9 +411,16 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             let html = "";
-            // Render label for standard fields, but skip for those that handle their own labels or have no label
-            if (field.type !== 'checkbox' && field.type !== 'description' && field.type !== 'success_link' && field.type !== 'image') {
-                html += `<label class="form-label">${field.label}${isReq}</label>`;
+            // Render question header with indexed badge
+            if (field.type !== 'description' && field.type !== 'success_link' && field.type !== 'image') {
+                html += `
+                <div class="question-header">
+                    <span class="question-badge">${questionNumber}</span>
+                    <div class="question-title-wrap">
+                        <label class="form-label" for="${field.id}">${field.label}${isReq}</label>
+                        ${field.description ? `<div class="field-description">${parseFormattedText(field.description)}</div>` : ''}
+                    </div>
+                </div>`;
             }
 
             switch (field.type) {
@@ -380,87 +459,126 @@ document.addEventListener("DOMContentLoaded", () => {
                     html += `<textarea id="${field.id}" name="${field.id}" class="form-input" rows="3" placeholder="${field.placeholder || ''}" ${field.required ? 'required' : ''}></textarea>`;
                     break;
                 case "radio":
-                    html += `<div class="radio-group">
+                    html += `<div class="choice-group radio-group">
                         ${(field.options || []).map(opt => {
                         const label = typeof opt === 'object' ? (opt.label || '') : opt;
                         const value = typeof opt === 'object' ? (opt.value || label) : opt;
                         const goto = typeof opt === 'object' ? (opt.goto || 'continue') : 'continue';
                         return `
-                                <label class="radio-option">
-                                    <input type="radio" name="${field.id}" value="${value}" data-goto="${goto}" ${field.required ? 'required' : ''}> <span>${label}</span>
+                                <label class="choice-card radio-card">
+                                    <input type="radio" name="${field.id}" value="${value}" data-goto="${goto}" ${field.required ? 'required' : ''}>
+                                    <span class="choice-custom-control radio-control"><span class="radio-dot"></span></span>
+                                    <span class="choice-label">${parseFormattedText(label)}</span>
                                 </label>
                             `;
                     }).join('')}
                     </div>`;
                     break;
                 case "select":
-                    html += `<select id="${field.id}" name="${field.id}" class="form-input" ${field.required ? 'required' : ''}>
-                        <option value="" data-goto="continue">Select...</option>
-                        ${(field.options || []).map(opt => {
-                        const label = typeof opt === 'object' ? (opt.label || '') : opt;
-                        const value = typeof opt === 'object' ? (opt.value || label) : opt;
-                        const goto = typeof opt === 'object' ? (opt.goto || 'continue') : 'continue';
-                        return `<option value="${value}" data-goto="${goto}">${label}</option>`;
-                    }).join('')}
-                    </select>`;
+                    html += `<div class="select-wrapper">
+                        <select id="${field.id}" name="${field.id}" class="form-input form-select" ${field.required ? 'required' : ''}>
+                            <option value="" data-goto="continue">Select an option...</option>
+                            ${(field.options || []).map(opt => {
+                            const label = typeof opt === 'object' ? (opt.label || '') : opt;
+                            const value = typeof opt === 'object' ? (opt.value || label) : opt;
+                            const goto = typeof opt === 'object' ? (opt.goto || 'continue') : 'continue';
+                            const cleanLabel = typeof label === 'string' ? label.replace(/<[^>]*>/g, '') : label;
+                            return `<option value="${value}" data-goto="${goto}">${cleanLabel}</option>`;
+                        }).join('')}
+                        </select>
+                    </div>`;
                     break;
                 case "date":
                     html += `<input type="date" id="${field.id}" name="${field.id}" class="form-input" ${field.required ? 'required' : ''}>`;
                     break;
                 case "checkbox_group":
-                    // Added support for multiple checkboxes
-                    // Use label above (rendered by default logic if we didn't exclude it, but we did exclude 'checkbox', not 'checkbox_group')
-                    // Actually, for checkbox_group, we DO want the label above.
-                    // My previous if condition: if (field.type !== 'checkbox' ...)
-                    // So checkbox_group WILL have the label above. Good.
-                    html += `<div class="checkbox-group">
+                    html += `<div class="choice-group checkbox-group">
                         ${(field.options || []).map(opt => {
                         const label = typeof opt === 'object' ? opt.label : opt;
                         const value = typeof opt === 'object' ? opt.value : opt;
                         const goto = typeof opt === 'object' ? (opt.goto || 'continue') : 'continue';
                         return `
-                                <label class="checkbox-option">
-                                    <input type="checkbox" name="${field.id}" value="${value}" data-goto="${goto}"> <span>${label}</span>
+                                <label class="choice-card checkbox-card">
+                                    <input type="checkbox" name="${field.id}" value="${value}" data-goto="${goto}">
+                                    <span class="choice-custom-control checkbox-control"><i class="fa-solid fa-check"></i></span>
+                                    <span class="choice-label">${parseFormattedText(label)}</span>
                                 </label>
                             `;
                     }).join('')}
                     </div>`;
                     break;
                 case "checkbox":
-                    // Single checkbox - label is next to box
-                    html += `<div class="checkbox-group">
-                        <label class="checkbox-option">
-                            <input type="checkbox" id="${field.id}" name="${field.id}" ${field.required ? 'required' : ''}> <span>${field.label}${isReq}</span>
+                    html += `<div class="choice-group checkbox-group">
+                        <label class="choice-card checkbox-card">
+                            <input type="checkbox" id="${field.id}" name="${field.id}" ${field.required ? 'required' : ''}>
+                            <span class="choice-custom-control checkbox-control"><i class="fa-solid fa-check"></i></span>
+                            <span class="choice-label">${field.placeholder ? parseFormattedText(field.placeholder) : (parseFormattedText(field.label) || "Confirm / I agree")}</span>
                         </label>
                     </div>`;
                     break;
                 case "description":
-                    html += `<div style="font-size:1rem; color:var(--theme-text-main); line-height:1.5; white-space: pre-wrap; margin-bottom:10px;">${field.label}</div>`;
+                    const descContent = field.description || field.label || "";
+                    if (field.label && field.description && field.label !== field.description) {
+                        html += `<div class="form-note-block">
+                            <div class="form-note-title" style="font-weight:600; font-size:1.05rem; margin-bottom:4px; color:var(--theme-text-main);">${parseFormattedText(field.label)}</div>
+                            <div class="form-note-desc" style="font-size:0.92rem; color:var(--theme-text-secondary); line-height:1.5;">${parseFormattedText(field.description)}</div>
+                        </div>`;
+                    } else {
+                        html += `<div class="form-note-block" style="font-size:0.95rem; color:var(--theme-text-secondary); line-height:1.5;">${parseFormattedText(descContent)}</div>`;
+                    }
                     break;
                 case "file":
-                    html += `<input type="file" id="${field.id}" name="${field.id}" class="form-input" ${field.required ? 'required' : ''} style="font-size: 0.9rem; padding: 10px 0;">
-                             <p class="hint" style="font-size: 0.75rem; color: var(--theme-text-secondary); margin-top: 4px;">Max size 10MB. IMG, PDF supported.</p>`;
+                    html += `<div class="file-input-card">
+                                <input type="file" id="${field.id}" name="${field.id}" class="form-input file-input" ${field.required ? 'required' : ''}>
+                                <p class="hint" style="font-size: 0.8rem; color: var(--theme-text-secondary); margin-top: 6px;"><i class="fa-solid fa-circle-info"></i> Max size 10MB. Images, PDF, Docs supported.</p>
+                             </div>`;
                     break;
                 case "scale":
-                    const min = field.scaleMin !== undefined ? field.scaleMin : 0;
-                    const max = field.scaleLimit !== undefined ? field.scaleLimit : 10;
+                    const min = field.scaleMin !== undefined ? Number(field.scaleMin) : 0;
+                    const max = field.scaleLimit !== undefined ? Number(field.scaleLimit) : 10;
                     const scaleBranchingStr = field.scaleBranching ? JSON.stringify(field.scaleBranching).replace(/'/g, "&#39;") : "{}";
+                    const count = Math.max(1, max - min + 1);
+                    const pills = Array.from({length: count}, (_, i) => min + i);
                     html += `
-                    <div style="display:flex; align-items:center; gap:15px; margin-top:5px;">
-                        <input type="range" id="${field.id}" name="${field.id}" min="${min}" max="${max}" value="${min}" style="flex:1; cursor:pointer;" 
-                               data-scale-branching='${scaleBranchingStr}'
-                               oninput="document.getElementById('${field.id}_val').textContent = this.value">
-                        <span id="${field.id}_val" style="font-weight:700; width:35px; text-align:center; font-size:1.1rem; color:var(--primary); background:var(--bg-body); padding:4px 0; border-radius:4px; border:1px solid var(--theme-border);">${min}</span>
-                    </div>
-                    <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:var(--theme-text-secondary); margin-top:5px;">
-                        <span>${min}</span><span>${max}</span>
+                    <div class="scale-widget" id="scale_wrap_${field.id}">
+                        <input type="hidden" id="${field.id}" name="${field.id}" value="${min}" data-scale-branching='${scaleBranchingStr}'>
+                        <div class="scale-pills-row">
+                            ${pills.map(num => `
+                                <button type="button" class="scale-pill ${num === min ? 'active' : ''}" data-val="${num}">${num}</button>
+                            `).join('')}
+                        </div>
+                        <div class="scale-labels">
+                            <span>${min} (Lowest)</span>
+                            <span>${max} (Highest)</span>
+                        </div>
                     </div>`;
                     break;
             }
 
-            html += `<span class="error-message" id="${field.id}Error" style="display:none; color: #dc2626; font-size: 0.85rem; margin-top: 4px;">This field is required</span>`;
+            html += `<span class="error-message" id="${field.id}Error" style="display:none; color: var(--theme-error); font-size: 0.85rem; margin-top: 6px;"><i class="fa-solid fa-circle-exclamation"></i> This field is required</span>`;
             wrapper.innerHTML = html;
             currentSectionDiv.appendChild(wrapper);
+
+            // Setup scale pill interaction
+            if (field.type === 'scale') {
+                const wrap = document.getElementById(`scale_wrap_${field.id}`);
+                if (wrap) {
+                    const input = wrap.querySelector('input');
+                    const pills = wrap.querySelectorAll('.scale-pill');
+                    pills.forEach(pill => {
+                        pill.addEventListener('click', (e) => {
+                            e.preventDefault();
+                            pills.forEach(p => p.classList.remove('active'));
+                            pill.classList.add('active');
+                            if (input) {
+                                input.value = pill.getAttribute('data-val');
+                                input.dispatchEvent(new Event('input', { bubbles: true }));
+                                input.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                        });
+                    });
+                }
+            }
 
             // Setup dynamic phone validation & searchable picker
             if (field.type === 'tel') {
@@ -656,6 +774,13 @@ document.addEventListener("DOMContentLoaded", () => {
             if (progressContainer) progressContainer.style.display = sections.length > 1 ? 'block' : 'none';
             if (currentPageIndicator) currentPageIndicator.textContent = index + 1;
 
+            // Animate progress fill bar
+            const progressFill = document.getElementById('progressFill');
+            if (progressFill && sections.length > 1) {
+                const pct = ((index + 1) / sections.length) * 100;
+                progressFill.style.width = pct + '%';
+            }
+
             if (window.sectionHistory.length === 0) {
                 if (backBtn) backBtn.style.display = 'none';
             } else {
@@ -696,7 +821,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
 
                 if (isValid) {
-                    let targetGoto = sectionMeta[window.currentSectionIndex]?.defaultGoto || 'continue';
+                    let targetGoto = null;
                     
                     const branchingInputs = currentSection.querySelectorAll('input[type="radio"]:checked, select, input[type="checkbox"]:checked, input[type="range"]');
                     for (const input of branchingInputs) {
@@ -718,10 +843,14 @@ document.addEventListener("DOMContentLoaded", () => {
                             }
                         }
                         
-                        if (gotoVal && gotoVal !== 'continue') {
+                        if (gotoVal && gotoVal.trim() !== '') {
                             targetGoto = gotoVal;
                             break; 
                         }
+                    }
+
+                    if (!targetGoto) {
+                        targetGoto = sectionMeta[window.currentSectionIndex]?.defaultGoto || 'continue';
                     }
                     
                     navigateTo(targetGoto);
@@ -778,11 +907,16 @@ document.addEventListener("DOMContentLoaded", () => {
             }
 
             if (interceptGoto && window.navigateToSection) {
-                let isValidHTML5 = form.checkValidity();
-                if (!isValidHTML5) {
-                    form.reportValidity();
-                    return;
+                let isValidSection = true;
+                const secInputs = currSec.querySelectorAll('input, select, textarea');
+                for (let input of secInputs) {
+                    if (!input.checkValidity()) {
+                        input.reportValidity();
+                        isValidSection = false;
+                        break;
+                    }
                 }
+                if (!isValidSection) return;
                 window.navigateToSection(interceptGoto);
                 return; // Stop form submission
             }
@@ -836,9 +970,8 @@ document.addEventListener("DOMContentLoaded", () => {
         const btnText = submitBtn.querySelector(".btn-text");
         if (btnText) btnText.textContent = "Uploading...";
 
-        // Handle File Uploads to Cloudinary
+        // Handle File Uploads via Backend Form Storage (Google Drive or permitted Cloudinary)
         const config = window.formContext?.config || [];
-        const design = window.formContext?.design || {};
         const fileUrls = {};
 
         try {
@@ -847,29 +980,23 @@ document.addEventListener("DOMContentLoaded", () => {
                     const input = document.getElementById(field.id);
                     if (input && input.files.length > 0) {
                         const file = input.files[0];
-                        const cloudName = design.cloudinary?.cloudName;
-                        const preset = design.cloudinary?.preset;
+                        const uploadFormData = new FormData();
+                        uploadFormData.append("file", file);
+                        uploadFormData.append("field_id", field.id);
 
-                        if (!cloudName || !preset) {
-                            throw new Error("Cloudinary not configured. Contact admin.");
-                        }
-
-                        // Upload to Cloudinary
-                        const formData = new FormData();
-                        formData.append("file", file);
-                        formData.append("upload_preset", preset);
-
-                        const uploadRes = await axios.post(`https://api.cloudinary.com/v1_1/${cloudName}/upload`, formData, {
+                        const uploadRes = await axios.post(API_BASE + `/api/forms/${formSlug}/upload`, uploadFormData, {
                             validateStatus: () => true
                         });
 
                         if (uploadRes.status < 200 || uploadRes.status >= 300) {
                             const errData = uploadRes.data || {};
-                            console.error("Cloudinary Error:", errData);
-                            throw new Error(errData.error?.message || "File upload failed. Ensure your Cloudinary Preset is 'Unsigned'.");
+                            if (uploadRes.status === 503) {
+                                throw new Error(errData.message || "Form storage is currently unavailable. Please contact the form owner.");
+                            }
+                            throw new Error(errData.message || errData.error || "File upload failed.");
                         }
                         const uploadResult = uploadRes.data;
-                        fileUrls[field.id] = uploadResult.secure_url;
+                        fileUrls[field.id] = uploadResult.url || uploadResult.secure_url || ("/api/assets/" + uploadResult.assetId);
                     }
                 }
             }
@@ -893,6 +1020,16 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         const formData = collectData(fileUrls, validFields);
+        const browserId = getOrCreateBrowserIdentifier();
+        formData._browser_identifier = browserId;
+
+        // Idempotency key protection
+        if (!window._formSubmissionIdempotencyKey) {
+            window._formSubmissionIdempotencyKey = (window.crypto && crypto.randomUUID)
+                ? crypto.randomUUID()
+                : ('sub_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10));
+        }
+        formData._idempotency_key = window._formSubmissionIdempotencyKey;
 
         const slug = formSlug;
 
@@ -901,6 +1038,8 @@ document.addEventListener("DOMContentLoaded", () => {
             if (window.deviceFingerprint) {
                 reqHeaders['X-Device-Fingerprint'] = window.deviceFingerprint;
             }
+            reqHeaders['X-Browser-Identifier'] = browserId;
+            reqHeaders['Idempotency-Key'] = window._formSubmissionIdempotencyKey;
 
             const res = await axios.post(API_BASE + `/api/forms/${slug}/submit`, formData, {
                 headers: reqHeaders,
@@ -909,13 +1048,31 @@ document.addEventListener("DOMContentLoaded", () => {
 
             const result = res.data;
 
+            if (res.status === 409) {
+                const friendlyMessage = result?.message || "A response has already been submitted using this browser or network.";
+                alert(friendlyMessage);
+                submitBtn.disabled = false;
+                if (btnText) btnText.textContent = "Submit";
+                return;
+            }
+
             if (res.status === 403) {
                 alert(`Cannot Submit: ${result.error || "Form is closed"}`);
                 enforceClosedUI("Status Changed", result.error || "This form is no longer accepting responses.");
                 return;
             }
 
+            if (res.status === 503) {
+                alert(result.message || "Storage unavailable: The form owner's storage connection needs attention. Please try again later.");
+                submitBtn.disabled = false;
+                if (btnText) btnText.textContent = "Submit";
+                return;
+            }
+
             if (res.status < 200 || res.status >= 300) throw new Error(result.error || "Submission failed");
+
+            // Reset idempotency key upon successful submission
+            window._formSubmissionIdempotencyKey = null;
 
             const headerCard = document.getElementById("formHeaderCard");
             if (headerCard) headerCard.style.display = "none";

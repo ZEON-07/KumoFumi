@@ -1,15 +1,111 @@
-import { verifyToken, signToken, checkPassword, hashPassword, verifySubAdminPassword } from './auth.js';
-import { validate, loginSchema, saveFormSchema, updateFormSchema, createSubmissionSchema, createAdminUserSchema } from './validation.js';
+import { verifyToken, signToken, checkPassword, hashPassword, verifyUserPassword, verifySubAdminPassword } from './auth.js';
+import { sendPasswordResetEmail } from './email.js';
+import {
+	validate,
+	signupSchema,
+	loginSchema,
+	forgotPasswordSchema,
+	resetPasswordSchema,
+	saveFormSchema,
+	updateFormSchema,
+	createSubmissionSchema,
+	createAdminUserSchema,
+	banUserSchema,
+	deleteUserSchema,
+	bulkDeleteUsersSchema,
+	updatePlanSchema,
+	updateLimitsSchema,
+	updateStorageProviderSchema,
+} from './validation.js';
+import { encryptToken, decryptToken } from './crypto.js';
+import {
+	getGoogleAuthUrl,
+	exchangeOAuthCode,
+	getValidDriveAccessToken,
+	initUserDriveFolders,
+	ensureFormDriveFolders,
+	uploadFileToDrive,
+	fetchFileFromDrive,
+	deleteFileFromDrive,
+	saveFormDefinitionToDrive,
+	saveResponsePayloadToDrive,
+} from './drive.js';
+import {
+	isCloudinaryAllowed,
+	verifyCloudinaryAccess,
+	generateCloudinarySignature,
+	uploadToCloudinary,
+} from './cloudinary.js';
+
+// --- Subscription Tier Limits Configuration ---
+export const PLAN_LIMITS = {
+	free: {
+		max_forms: 10,
+		max_pages_per_form: 10,
+		max_fields_per_form: 100,
+		max_responses_per_form: 1000,
+		max_total_responses: 5000,
+		max_storage_bytes: 100 * 1024 * 1024, // 100 MB
+		max_file_size_bytes: 5 * 1024 * 1024, // 5 MB
+		max_response_json_bytes: 50 * 1024, // 50 KB
+	},
+	pro: {
+		max_forms: 100,
+		max_pages_per_form: 50,
+		max_fields_per_form: 500,
+		max_responses_per_form: 10000,
+		max_total_responses: 100000,
+		max_storage_bytes: 5 * 1024 * 1024 * 1024, // 5 GB
+		max_file_size_bytes: 25 * 1024 * 1024, // 25 MB
+		max_response_json_bytes: 100 * 1024, // 100 KB
+	},
+	admin: {
+		max_forms: 999999,           // displays as "Unlimited" (threshold: >=100000)
+		max_pages_per_form: 9999,
+		max_fields_per_form: 99999,
+		max_responses_per_form: 9999999, // displays as "Unlimited"
+		max_total_responses: 9999999,    // displays as "Unlimited" (threshold: >=1000000)
+		max_storage_bytes: 200 * 1024 * 1024 * 1024, // 200 GB → displays as "Unlimited" (threshold: >=100GB)
+		max_file_size_bytes: 100 * 1024 * 1024, // 100 MB
+		max_response_json_bytes: 5 * 1024 * 1024, // 5 MB
+	},
+};
+
+// Quota resolver incorporating user plan & individual overrides
+async function resolveUserLimits(userId, plan, env) {
+	const effectivePlan = plan && PLAN_LIMITS[plan] ? plan : 'free';
+	const base = PLAN_LIMITS[effectivePlan];
+	if (!userId || !env.DB) return { ...base };
+
+	try {
+		const override = await env.DB.prepare('SELECT * FROM plan_overrides WHERE user_id = ?').bind(userId).first();
+		if (!override) return { ...base };
+
+		return {
+			max_forms: override.max_forms != null ? override.max_forms : base.max_forms,
+			max_pages_per_form: override.max_pages_per_form != null ? override.max_pages_per_form : base.max_pages_per_form,
+			max_fields_per_form: override.max_fields_per_form != null ? override.max_fields_per_form : base.max_fields_per_form,
+			max_responses_per_form: override.max_responses_per_form != null ? override.max_responses_per_form : base.max_responses_per_form,
+			max_total_responses: override.max_total_responses != null ? override.max_total_responses : base.max_total_responses,
+			max_storage_bytes: override.max_storage_bytes != null ? override.max_storage_bytes : base.max_storage_bytes,
+			max_file_size_bytes: override.max_file_size_bytes != null ? override.max_file_size_bytes : base.max_file_size_bytes,
+			max_response_json_bytes: base.max_response_json_bytes,
+		};
+	} catch (e) {
+		console.warn('Could not resolve plan overrides:', e.message);
+		return { ...base };
+	}
+}
 
 // Security - Rate Limiting
 async function checkKvRateLimit(kv, key, limit = 5, windowSec = 60) {
-	if (!kv) return true; // Fail open if no KV (should be configured though)
+	if (!kv) return true; // Fail open if no KV configured
 	const now = Math.floor(Date.now() / 1000);
 	const currentWindow = Math.floor(now / windowSec);
 	const kvKey = `rate_limit:${key}:${currentWindow}`;
 
 	const count = await kv.get(kvKey);
-	const currentCount = count ? parseInt(count) : 0;
+	const currentCount = count ? parseInt(count, 10) : 0;
 
 	if (currentCount >= limit) return false;
 
@@ -24,9 +120,11 @@ async function parseAndValidate(request, schema, maxSize = 10485760) {
 		throw new Error('Invalid Content-Type. Expected application/json.');
 	}
 
-	const contentLength = parseInt(request.headers.get('content-length') || '0');
+	const contentLength = parseInt(request.headers.get('content-length') || '0', 10);
 	if (contentLength > maxSize) {
-		throw new Error(`Payload too large (Max ${maxSize / 1024 / 1024}MB)`);
+		const err = new Error(`Payload too large (Max ${Math.round(maxSize / 1024)}KB)`);
+		err.status = 413;
+		throw err;
 	}
 
 	let body;
@@ -49,6 +147,27 @@ function logSecurityEvent(request, reason, context = {}) {
 	console.info(`[SECURITY_REJECTION] ${reason} | IP: ${ip} | Method: ${method} | URL: ${url}`, context);
 }
 
+function normalizeIp(rawIp) {
+	if (!rawIp) return 'unknown';
+	let ip = rawIp.trim().toLowerCase();
+	if (ip.startsWith('[') && ip.includes(']')) {
+		ip = ip.substring(1, ip.indexOf(']'));
+	} else if (ip.includes(':') && !ip.includes('::') && ip.split(':').length === 2) {
+		ip = ip.split(':')[0];
+	}
+	return ip;
+}
+
+async function computeIdentityHash(secret, formId, mode, identifier) {
+	const message = `${formId}:${mode}:${identifier}`;
+	const enc = new TextEncoder();
+	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	const signature = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+	return Array.from(new Uint8Array(signature))
+		.map((b) => b.toString(16).padStart(2, '0'))
+		.join('');
+}
+
 function addSecurityHeaders(headers) {
 	headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
 	headers.set('X-Frame-Options', 'DENY');
@@ -56,11 +175,26 @@ function addSecurityHeaders(headers) {
 	headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
 	headers.set('X-XSS-Protection', '1; mode=block');
 	headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-	// Updated CSP - stringent
 	headers.set(
 		'Content-Security-Policy',
 		"default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self' https:;",
 	);
+}
+
+function getCookie(request, name) {
+	const cookieHeader = request.headers.get('Cookie');
+	if (!cookieHeader) return null;
+	const cookies = cookieHeader.split(';');
+	for (const cookie of cookies) {
+		const [k, v] = cookie.trim().split('=');
+		if (k === name) return decodeURIComponent(v);
+	}
+	return null;
+}
+
+function buildAuthCookie(token, isProduction) {
+	const secure = isProduction ? '; Secure' : '';
+	return `token=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`;
 }
 
 export default {
@@ -68,7 +202,6 @@ export default {
 		const url = new URL(request.url);
 
 		// Clean URL rewriting: /page -> /page.html
-		// Skip root '/', avoid paths with extensions, and ignore /api routes
 		let isCleanUrl = false;
 		if (url.pathname !== '/' && !url.pathname.includes('.') && !url.pathname.startsWith('/api')) {
 			url.pathname += '.html';
@@ -78,34 +211,48 @@ export default {
 		const ip = request.headers.get('cf-connecting-ip') || 'unknown';
 		const origin = request.headers.get('Origin');
 
-		// CORS - strict check
-		const allowedOrigins = [
-			env.ALLOWED_ORIGIN,
-			'http://localhost:3000',
-			'http://127.0.0.1:3000',
-			'http://localhost:5500',
-			'http://127.0.0.1:5500',
-			'https://forms.ceal.in',
-		];
-		const isOriginAllowed = !origin || allowedOrigins.includes(origin);
+		// Environment-aware allowed origins
+		const isProduction = env.ENVIRONMENT === 'production';
+		const configuredOrigins = (env.ALLOWED_ORIGIN || '')
+			.split(',')
+			.map((o) => o.trim())
+			.filter(Boolean);
+
+		const isLocalDevOrigin = !isProduction && origin && (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) || origin === 'null');
+
+		const isOriginAllowed =
+			!origin ||
+			configuredOrigins.includes(origin) ||
+			Boolean(isLocalDevOrigin) ||
+			(isProduction && configuredOrigins.length === 0 && origin === 'https://forms.ceal.in');
 
 		const corsHeaders = {
-			'Access-Control-Allow-Origin': isOriginAllowed && origin ? origin : env.ALLOWED_ORIGIN,
 			'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-			'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Fingerprint',
+			'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Fingerprint, X-Browser-Identifier, X-Requested-With, Accept',
 			'Access-Control-Max-Age': '86400',
+			'Vary': 'Origin',
 		};
 
+		if (origin && isOriginAllowed) {
+			corsHeaders['Access-Control-Allow-Origin'] = origin;
+			corsHeaders['Access-Control-Allow-Credentials'] = 'true';
+		}
+
+		// Handle OPTIONS preflight
 		if (request.method === 'OPTIONS') {
+			if (origin && !isOriginAllowed) {
+				logSecurityEvent(request, 'CORS_PREFLIGHT_REJECTION', { origin });
+				return new Response('Forbidden: Origin Not Allowed', { status: 403, headers: corsHeaders });
+			}
 			return new Response(null, { status: 204, headers: corsHeaders });
 		}
 
+		// Reject unknown browser origins
 		if (origin && !isOriginAllowed) {
 			logSecurityEvent(request, 'CORS_REJECTION', { origin });
 			return new Response('Forbidden: Origin Not Allowed', { status: 403, headers: corsHeaders });
 		}
 
-		// Helper for secure responses
 		const secureRes = (body, init = {}) => {
 			const headers = new Headers(init.headers || {});
 			Object.entries(corsHeaders).forEach(([k, v]) => headers.set(k, v));
@@ -113,91 +260,337 @@ export default {
 			return new Response(body, { ...init, headers });
 		};
 
-		try {
-			// Public API Routes
+		// All non-API requests are frontend/static asset requests.
+		if (!url.pathname.startsWith('/api/')) {
+			const finalRequest = isCleanUrl ? new Request(url.toString(), request) : request;
+			if (env.ASSETS) {
+				return env.ASSETS.fetch(finalRequest);
+			}
+			return new Response('Static asset binding is unavailable.', {
+				status: 404,
+			});
+		}
 
-			// 1. Login
-			if (url.pathname === '/api/login' && request.method === 'POST') {
-				const isAllowed = await checkKvRateLimit(env.LIMITER, `login:${ip}`, 5, 60);
+		try {
+			// ==========================================
+			// PUBLIC API ROUTES
+			// ==========================================
+
+			// Health Check
+			if (url.pathname === '/api/health' && request.method === 'GET') {
+				return secureRes(JSON.stringify({ success: true, status: 'ok', timestamp: Date.now() }), {
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
+
+			// 1. Public Signup
+			if ((url.pathname === '/api/auth/signup' || url.pathname === '/api/signup') && request.method === 'POST') {
+				const isAllowed = await checkKvRateLimit(env.LIMITER, `signup:${ip}`, 30, 60);
 				if (!isAllowed) {
-					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'login' });
-					return secureRes('Too Many Requests', { status: 429 });
+					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'signup' });
+					return secureRes(
+						JSON.stringify({
+							success: false,
+							code: 'RATE_LIMIT_EXCEEDED',
+							message: 'Too many signup attempts. Please wait 60 seconds.',
+						}),
+						{ status: 429, headers: { 'Content-Type': 'application/json' } },
+					);
 				}
 
-				const data = await parseAndValidate(request, loginSchema, 5120); // 5KB max
+				const data = await parseAndValidate(request, signupSchema, 5120);
+				return handleSignup(data, env, secureRes, request);
+			}
+
+			// 2. Login (Username or Email, or Superadmin Password)
+			if (url.pathname === '/api/login' && request.method === 'POST') {
+				const isAllowed = await checkKvRateLimit(env.LIMITER, `login:${ip}`, 60, 60);
+				if (!isAllowed) {
+					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'login' });
+					return secureRes(
+						JSON.stringify({
+							success: false,
+							code: 'RATE_LIMIT_EXCEEDED',
+							message: 'Too many login attempts. Please wait 60 seconds.',
+						}),
+						{ status: 429, headers: { 'Content-Type': 'application/json' } },
+					);
+				}
+
+				const data = await parseAndValidate(request, loginSchema, 5120);
 				return handleLogin(data, env, secureRes, request);
 			}
 
-			// 2. Get Form (Public)
+			// 2b. Forgot Password (Request Reset Link)
+			if (url.pathname === '/api/auth/forgot-password' && request.method === 'POST') {
+				const forgotLimit = ip === 'unknown' ? 100 : 5;
+				const isAllowed = await checkKvRateLimit(env.LIMITER, `forgot_pwd:${ip}`, forgotLimit, 900); // 5 per 15 min in prod
+				if (!isAllowed) {
+					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'forgot_password' });
+					return secureRes(
+						JSON.stringify({
+							success: false,
+							code: 'RATE_LIMIT_EXCEEDED',
+							message: 'Too many password reset requests. Please wait a few minutes.',
+						}),
+						{ status: 429, headers: { 'Content-Type': 'application/json' } },
+					);
+				}
+
+				const data = await parseAndValidate(request, forgotPasswordSchema, 2048);
+				return handleForgotPassword(data, env, secureRes, request);
+			}
+
+			// 2c. Reset Password (Verify Token & Update Password)
+			if (url.pathname === '/api/auth/reset-password' && request.method === 'POST') {
+				const resetLimit = ip === 'unknown' ? 100 : 10;
+				const isAllowed = await checkKvRateLimit(env.LIMITER, `reset_pwd:${ip}`, resetLimit, 900);
+				if (!isAllowed) {
+					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'reset_password' });
+					return secureRes(
+						JSON.stringify({
+							success: false,
+							code: 'RATE_LIMIT_EXCEEDED',
+							message: 'Too many attempts. Please wait a few minutes.',
+						}),
+						{ status: 429, headers: { 'Content-Type': 'application/json' } },
+					);
+				}
+
+				const data = await parseAndValidate(request, resetPasswordSchema, 2048);
+				return handleResetPassword(data, env, secureRes, request);
+			}
+
+			// 3. Get Form (Public)
 			if (url.pathname.match(/^\/api\/forms\/[^\/]+$/) && request.method === 'GET') {
 				const slug = url.pathname.split('/').pop();
 				return getFormBySlug(slug, env, secureRes);
 			}
 
-			// 3. Submit Response (Public)
-			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/submit$/) && request.method === 'POST') {
+			// 4. Submit Response (Public)
+			if (
+				(url.pathname.match(/^\/api\/forms\/[^\/]+\/submit$/) || url.pathname.match(/^\/api\/forms\/[^\/]+\/responses$/)) &&
+				request.method === 'POST'
+			) {
 				const slug = url.pathname.split('/')[3];
-
-				const isAllowed = await checkKvRateLimit(env.LIMITER, `submit:${ip}:${slug}`, 5, 60);
+				const isAllowed = await checkKvRateLimit(env.LIMITER, `submit:${ip}:${slug}`, 10, 60);
 				if (!isAllowed) {
 					logSecurityEvent(request, 'RATE_LIMIT_EXCEEDED', { type: 'submit', slug });
-					return secureRes('Too Many Requests', { status: 429 });
+					return secureRes(JSON.stringify({ success: false, code: 'RATE_LIMIT_EXCEEDED', message: 'Too Many Requests' }), {
+						status: 429,
+						headers: { 'Content-Type': 'application/json' },
+					});
 				}
 
-				// We validate payload inside because schema is dynamic based on form config
 				return submitResponse(slug, request, env, secureRes);
 			}
 
+			// 5. Form Stats (Public)
 			if (url.pathname === '/api/form-stats' && request.method === 'GET') {
 				const id = url.searchParams.get('id');
 				const isAllowed = await checkKvRateLimit(env.LIMITER, `stats:${ip}`, 20, 60);
-				if (!isAllowed) return secureRes('Too Many Requests', { status: 429 });
+				if (!isAllowed)
+					return secureRes(JSON.stringify({ success: false, code: 'RATE_LIMIT_EXCEEDED', message: 'Too Many Requests' }), {
+						status: 429,
+						headers: { 'Content-Type': 'application/json' },
+					});
 
 				return getFormStats(id, env, secureRes);
 			}
 
-			// --- Protected API Routes ---
+			// 5b. Google OAuth Callback (Public Redirect from Google)
+			if (url.pathname === '/api/storage/google/callback' && request.method === 'GET') {
+				return handleGoogleOAuthCallback(url, env, secureRes, request);
+			}
 
-			// Verify Admin Token (superadmin OR sub-admin)
+			// 5c. Protected Asset Streaming Proxy (Public/Owner Access Enforced Internally)
+			if (url.pathname.match(/^\/api\/assets\/[^\/]+$/) && request.method === 'GET') {
+				const assetId = url.pathname.split('/').pop();
+				return serveAsset(assetId, request, env, secureRes);
+			}
+
+			// 5d. Public Respondent File Upload (Attachment for form questions)
+			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/upload$/) && request.method === 'POST') {
+				const slug = url.pathname.split('/')[3];
+				return handlePublicFormUpload(slug, request, env, secureRes);
+			}
+
+			// ==========================================
+			// PROTECTED API ROUTES
+			// ==========================================
+
 			const user = await isAuthenticated(request, env);
 			if (!user) {
-				return secureRes(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+				return secureRes(JSON.stringify({ success: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }), {
+					status: 401,
+					headers: { 'Content-Type': 'application/json' },
+				});
 			}
 
-			// --- Superadmin-Only: Team Management ---
+			// 6. User Profile & Quotas (Dashboard)
+			if (url.pathname === '/api/user/me' && request.method === 'GET') {
+				return getUserProfileAndQuota(user, env, secureRes);
+			}
 
-			// List sub-admins
+			// 6a. Storage Status
+			if (url.pathname === '/api/storage/status' && request.method === 'GET') {
+				return getStorageStatus(user, env, secureRes);
+			}
+
+			// 6b. Google Drive OAuth Start
+			if (url.pathname === '/api/storage/google/auth' && request.method === 'GET') {
+				return handleGoogleOAuthStart(user, url, env, secureRes);
+			}
+
+			// 6c. Google Drive Disconnect
+			if (url.pathname === '/api/storage/google/disconnect' && request.method === 'POST') {
+				return handleGoogleDisconnect(user, env, secureRes);
+			}
+
+			// 6d. Cloudinary Signature Endpoint (Strict Policy: Superadmin & Assigned Admin Only)
+			if (url.pathname === '/api/storage/cloudinary/sign' && request.method === 'POST') {
+				return handleCloudinarySign(user, request, env, secureRes);
+			}
+
+			// 6e. Creator Direct Asset Upload (Logos, banners, question images)
+			if (url.pathname === '/api/storage/upload' && request.method === 'POST') {
+				return handleCreatorAssetUpload(user, request, env, secureRes);
+			}
+
+			// 6f. Legacy Asset Migration to Google Drive
+			if (url.pathname === '/api/storage/migrate-legacy' && request.method === 'POST') {
+				return handleMigrateLegacyAssets(user, request, env, secureRes);
+			}
+
+			// --- Super-Admin Only: User Management ---
+
+			// List users with search, filter, pagination, quota usage
 			if (url.pathname === '/api/admin/users' && request.method === 'GET') {
-				if (!isSuperAdmin(user))
-					return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
-				return listAdminUsers(env, secureRes);
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				return listAdminUsers(env, secureRes, url);
 			}
 
-			// Create sub-admin
+			// Create/provision user manually
 			if (url.pathname === '/api/admin/users' && request.method === 'POST') {
-				if (!isSuperAdmin(user))
-					return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
-				const data = await parseAndValidate(request, createAdminUserSchema, 1024);
-				return createAdminUser(data, env, secureRes);
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const data = await parseAndValidate(request, createAdminUserSchema, 2048);
+				return createAdminUser(data, env, secureRes, user);
 			}
 
-			// Delete sub-admin
+			// Ban User
+			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+\/ban$/) && request.method === 'POST') {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/')[4];
+				const data = await parseAndValidate(request, banUserSchema, 1024);
+				return banAdminUser(targetId, data.reason, env, secureRes, user);
+			}
+
+			// Unban User
+			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+\/unban$/) && request.method === 'POST') {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/')[4];
+				return unbanAdminUser(targetId, env, secureRes, user);
+			}
+
+			// Bulk Delete Users (Soft Delete)
+			if ((url.pathname === '/api/admin/users/bulk-delete' || url.pathname === '/api/admin/users/bulk') && (request.method === 'POST' || request.method === 'DELETE')) {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const data = await parseAndValidate(request, bulkDeleteUsersSchema, 51200);
+				return bulkDeleteAdminUsers(data.userIds, data.reason, env, secureRes, user);
+			}
+
+			// Delete User (Soft Delete)
 			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+$/) && request.method === 'DELETE') {
-				if (!isSuperAdmin(user))
-					return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
-				const userId = url.pathname.split('/').pop();
-				return deleteAdminUser(userId, env, secureRes);
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/').pop();
+				let reason = 'Deleted by administrator';
+				try {
+					const data = await parseAndValidate(request, deleteUserSchema, 1024);
+					if (data && data.reason) reason = data.reason;
+				} catch (_) {
+					// Reason optional from query or header if not in body
+				}
+				return deleteAdminUser(targetId, reason, env, secureRes, user);
+			}
+
+			// Change User Plan
+			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+\/plan$/) && request.method === 'PUT') {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/')[4];
+				const data = await parseAndValidate(request, updatePlanSchema, 1024);
+				return updateUserPlan(targetId, data.plan, env, secureRes, user);
+			}
+
+			// Custom Plan Limits Override
+			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+\/limits$/) && request.method === 'PUT') {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/')[4];
+				const data = await parseAndValidate(request, updateLimitsSchema, 2048);
+				return updateUserLimits(targetId, data, env, secureRes, user);
+			}
+
+			// Change User Storage Provider
+			if (url.pathname.match(/^\/api\/admin\/users\/[^\/]+\/storage$/) && request.method === 'PUT') {
+				if (!isSuperAdmin(user)) {
+					return secureRes(JSON.stringify({ success: false, code: 'FORBIDDEN', error: 'Forbidden: Superadmin access required' }), {
+						status: 403,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				}
+				const targetId = url.pathname.split('/')[4];
+				const data = await parseAndValidate(request, updateStorageProviderSchema, 1024);
+				return updateUserStorageProvider(targetId, data.storage_provider, env, secureRes, user);
 			}
 
 			// Change sub-admin password
 			if (url.pathname === '/api/admin/password' && request.method === 'PUT') {
-				// Superadmin doesn't change password here (handled by env vars)
-				if (isSuperAdmin(user))
+				if (isSuperAdmin(user)) {
 					return secureRes(JSON.stringify({ error: 'Superadmin password cannot be changed here' }), {
 						status: 403,
 						headers: { 'Content-Type': 'application/json' },
 					});
-				const data = await parseAndValidate(request, null, 1024); // Simple custom parsing
+				}
+				const data = await parseAndValidate(request, null, 1024);
 				if (!data.newPassword || data.newPassword.length < 8) {
 					return secureRes(JSON.stringify({ error: 'Password must be at least 8 characters' }), {
 						status: 400,
@@ -207,26 +600,28 @@ export default {
 				return updateAdminPassword(user.username, data.newPassword, env, secureRes);
 			}
 
-			// 5. List Forms
+			// 7. List Forms
 			if (url.pathname === '/api/forms/library/all' && request.method === 'GET') {
 				return getAllForms(env, secureRes, user);
 			}
 
-			// 6. Create Form
+			// 8. Create Form
 			if (url.pathname === '/api/forms' && request.method === 'POST') {
-				const data = await parseAndValidate(request, saveFormSchema, 1048576); // 1MB
+				const data = await parseAndValidate(request, saveFormSchema, 10485760);
 				return saveForm(data, env, secureRes, user);
 			}
 
-			// 7. Delete Form
+			// 9. Delete Form (Single or Bulk)
 			if (url.pathname === '/api/forms/delete' && request.method === 'POST') {
-				// Simple schema for delete
-				const data = await parseAndValidate(request, null, 1024);
-				if (!data.slug) throw new Error('Slug is required');
+				const data = await parseAndValidate(request, null, 10240);
+				if (data.slugs && Array.isArray(data.slugs)) {
+					return bulkDeleteForms(data.slugs, env, secureRes, user);
+				}
+				if (!data.slug) throw new Error('Slug or slugs array is required');
 				return deleteForm(data.slug, env, secureRes, user);
 			}
 
-			// 8. Update Form Status
+			// 10. Update Form Status
 			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/status$/) && request.method === 'POST') {
 				const slug = url.pathname.split('/')[3];
 				const data = await parseAndValidate(request, null, 1024);
@@ -234,7 +629,14 @@ export default {
 				return updateFormStatus(slug, data.status, env, secureRes, user);
 			}
 
-			// 9. Responses Management
+			// 11. Responses Management
+			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/responses\/bulk-delete$/) && request.method === 'POST') {
+				const slug = url.pathname.split('/')[3];
+				const data = await parseAndValidate(request, null, 51200);
+				if (!data.ids || !Array.isArray(data.ids)) throw new Error('Response IDs array is required');
+				return bulkDeleteResponses(slug, data.ids, env, secureRes, user);
+			}
+
 			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/responses$/)) {
 				const slug = url.pathname.split('/')[3];
 				if (request.method === 'GET') return getResponses(slug, env, secureRes, user);
@@ -251,109 +653,526 @@ export default {
 				}
 			}
 
-			// 10. Update Form
+			// 12. Update Form
 			if (url.pathname.match(/^\/api\/forms\/[^\/]+$/) && request.method === 'PUT') {
 				const id = url.pathname.split('/').pop();
-				const data = await parseAndValidate(request, updateFormSchema, 1048576);
+				const data = await parseAndValidate(request, updateFormSchema, 10485760);
 				return updateForm(id, data, env, secureRes, user);
 			}
 
-			// If no API route matched, handle static assets
-			if (url.pathname.startsWith('/api')) {
-				return secureRes('Not Found', { status: 404 });
-			}
-
-			// Fall back to fetching the request (which might have been rewritten to .html)
-			// Using the modified URL object if it was a clean URL rewrite
-			const finalRequest = isCleanUrl ? new Request(url.toString(), request) : request;
-
-			// If on Pages, env.ASSETS is the way to fetch static content
-			if (env.ASSETS) {
-				return env.ASSETS.fetch(finalRequest);
-			}
-
-			// For standard Workers, fetch(finalRequest) will work if it's a proxy
-			// or if the environment handles asset resolution
-			return fetch(finalRequest);
+			// If no API route matched
+			return secureRes(JSON.stringify({ success: false, error: 'Not Found' }), {
+				status: 404,
+				headers: { 'Content-Type': 'application/json' },
+			});
 		} catch (error) {
 			logSecurityEvent(request, 'WORKER_ERROR', { error: error.message });
 			const status =
-				error.message.includes('Unauthorized') || error.message.includes('Authentication')
+				error.status ||
+				(error.message.includes('Unauthorized') || error.message.includes('Authentication')
 					? 401
 					: error.message.includes('Forbidden')
 						? 403
 						: error.message.includes('Validation') || error.message.includes('required') || error.message.includes('Invalid')
 							? 400
-							: 500;
-			return new Response(JSON.stringify({ error: error.message }), {
-				status: status,
-				headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-			});
+							: 500);
+
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: error.code || 'ERROR',
+					error: error.message,
+					message: error.message,
+				}),
+				{
+					status: status,
+					headers: { 'Content-Type': 'application/json' },
+				},
+			);
 		}
 	},
 };
 
-// --- Logic Handlers ---
+// ==========================================
+// AUTHENTICATION & SESSION LOGIC
+// ==========================================
+
+async function handleSignup(data, env, secureRes, request) {
+	const { name, username, email, password } = data;
+	const normUsername = username.trim().toLowerCase();
+	const normEmail = email.trim().toLowerCase();
+
+	// 1. Reserved Identity Check
+	const reserved = await env.DB.prepare(
+		'SELECT id, normalized_value, reason FROM reserved_identities WHERE normalized_value = ? OR normalized_value = ?',
+	)
+		.bind(normUsername, normEmail)
+		.first();
+
+	if (reserved) {
+		logSecurityEvent(request, 'SIGNUP_RESERVED_IDENTITY', { normUsername, normEmail });
+		const isReservedUser = reserved.normalized_value === normUsername;
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'RESERVED_IDENTITY',
+				message: isReservedUser
+					? `The username "${username.trim()}" is permanently reserved and cannot be registered.`
+					: `The email address "${email.trim()}" is permanently reserved and cannot be registered.`,
+			}),
+			{ status: 409, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// 2. Existing User Check (case-insensitive, excluding soft-deleted accounts)
+	const existing = await env.DB.prepare(
+		'SELECT id, username, email FROM admin_users WHERE status != \'deleted\' AND (normalized_username = ? OR normalized_email = ? OR username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE)',
+	)
+		.bind(normUsername, normEmail, username.trim(), email.trim())
+		.first();
+
+	if (existing) {
+		logSecurityEvent(request, 'SIGNUP_DUPLICATE_IDENTITY', { normUsername, normEmail });
+		const isSameUsername = existing.username && existing.username.toLowerCase() === normUsername;
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: isSameUsername ? 'USERNAME_TAKEN' : 'EMAIL_TAKEN',
+				message: isSameUsername ? `Username "${username.trim()}" is already taken.` : 'An account with this email address already exists.',
+			}),
+			{ status: 409, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// 3. If a previously deleted account used this username or email, clean it up so the user can re-register with their old info
+	await env.DB.prepare(
+		'DELETE FROM admin_users WHERE status = \'deleted\' AND (normalized_username = ? OR normalized_email = ? OR username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE)',
+	)
+		.bind(normUsername, normEmail, username.trim(), email.trim())
+		.run();
+
+	// 3. Hash Password using PBKDF2
+	const salt = crypto.randomUUID();
+	const passwordHash = await hashPassword(password, salt);
+	const id = crypto.randomUUID();
+	const now = Date.now();
+
+	// 4. Store user in D1 with default 'free' plan
+	await env.DB.prepare(
+		`
+		INSERT INTO admin_users (
+			id, name, username, normalized_username, email, normalized_email,
+			password_hash, salt, role, plan, status, token_version,
+			storage_used_bytes, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'user', 'free', 'active', 1, 0, ?, ?)
+	`,
+	)
+		.bind(id, name.trim(), username.trim(), normUsername, email.trim(), normEmail, passwordHash, salt, now, now)
+		.run();
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			message: 'Account created successfully.',
+			user: {
+				id,
+				name: name.trim(),
+				username: username.trim(),
+				email: email.trim(),
+				role: 'user',
+				plan: 'free',
+				status: 'active',
+			},
+		}),
+		{ status: 201, headers: { 'Content-Type': 'application/json' } },
+	);
+}
 
 async function handleLogin(data, env, secureRes, request) {
-	const { password, username } = data;
+	const { password, username, identifier } = data;
+	const rawIdent = (identifier || username || '').trim();
+	const isProduction = env.ENVIRONMENT === 'production';
 
-	if (username && username.trim()) {
-		// --- Sub-Admin Login ---
-		const trimmedUsername = username.trim();
-		const userRecord = await env.DB.prepare('SELECT id, username, password_hash, salt FROM admin_users WHERE username = ?')
-			.bind(trimmedUsername)
-			.first();
+	const normIdent = rawIdent.toLowerCase();
+	// Superadmin keywords — empty, "admin", or "superadmin"
+	const isSuperAdminIdent = !rawIdent || normIdent === 'admin' || normIdent === 'superadmin';
 
-		if (!userRecord) {
-			logSecurityEvent(request, 'INVALID_SUB_ADMIN_LOGIN', { username: trimmedUsername });
-			return secureRes(JSON.stringify({ error: 'Invalid credentials' }), {
-				status: 401,
-				headers: { 'Content-Type': 'application/json' },
-			});
-		}
-
-		const isValid = await verifySubAdminPassword(password, userRecord.password_hash, userRecord.salt);
-		if (!isValid) {
-			logSecurityEvent(request, 'INVALID_SUB_ADMIN_PASSWORD', { username: trimmedUsername });
-			return secureRes(JSON.stringify({ error: 'Invalid credentials' }), {
-				status: 401,
-				headers: { 'Content-Type': 'application/json' },
-			});
-		}
-
-		// Sign a sub-admin JWT
-		const token = await signToken({ role: 'admin', username: userRecord.username }, env.ADMIN_PASSWORD);
-		return secureRes(JSON.stringify({ token }), { headers: { 'Content-Type': 'application/json' } });
-	} else {
-		// --- Super Admin Login (password-only) ---
+	// --- STEP 1: Always try superadmin credentials first for superadmin identifiers ---
+	// This ensures a DB user named "admin" cannot shadow the superadmin.
+	if (isSuperAdminIdent) {
 		const isValid = await checkPassword(password, env.ADMIN_PASSWORD);
-
-		if (!isValid) {
+		if (isValid) {
+			const token = await signToken({ role: 'superadmin', username: 'Super Admin', plan: 'admin' }, env.ADMIN_PASSWORD);
+			const cookieHeader = buildAuthCookie(token, isProduction);
+			return secureRes(
+				JSON.stringify({
+					success: true,
+					token,
+					user: {
+						role: 'superadmin',
+						username: 'Super Admin',
+						plan: 'admin',
+						status: 'active',
+					},
+				}),
+				{
+					headers: {
+						'Content-Type': 'application/json',
+						'Set-Cookie': cookieHeader,
+					},
+				},
+			);
+		}
+		// Superadmin password wrong — if no identifier given, reject immediately
+		if (!rawIdent) {
 			logSecurityEvent(request, 'INVALID_SUPERADMIN_LOGIN_ATTEMPT');
-			return secureRes(JSON.stringify({ error: 'Invalid credentials' }), {
+			return secureRes(JSON.stringify({ success: false, error: 'Invalid credentials' }), {
 				status: 401,
 				headers: { 'Content-Type': 'application/json' },
 			});
 		}
-
-		const token = await signToken({ role: 'superadmin' }, env.ADMIN_PASSWORD);
-		return secureRes(JSON.stringify({ token }), { headers: { 'Content-Type': 'application/json' } });
+		// Identifier was "admin"/"superadmin" but password didn't match superadmin — fall through to DB lookup
 	}
+
+	// --- STEP 2: DB lookup for regular users ---
+	if (!rawIdent) {
+		// No identifier and superadmin check already failed above
+		return secureRes(JSON.stringify({ success: false, error: 'Invalid credentials' }), {
+			status: 401,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const userRecord = await env.DB.prepare(
+		`
+		SELECT id, name, username, normalized_username, email, normalized_email, password_hash, salt, role, plan, status, token_version, storage_used_bytes, ban_reason
+		FROM admin_users
+		WHERE normalized_username = ? OR normalized_email = ? OR username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+	`,
+	)
+		.bind(normIdent, normIdent, rawIdent, rawIdent)
+		.first();
+
+	if (!userRecord) {
+		logSecurityEvent(request, 'INVALID_USER_LOGIN', { identifier: rawIdent });
+		return secureRes(JSON.stringify({ success: false, error: 'Invalid credentials' }), {
+			status: 401,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Account status checks
+	if (userRecord.status === 'banned') {
+		logSecurityEvent(request, 'BANNED_USER_LOGIN_ATTEMPT', { username: userRecord.username });
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'ACCOUNT_BANNED',
+				error: 'Your account has been banned.',
+				ban_reason: userRecord.ban_reason || 'No reason specified.',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	if (userRecord.status === 'deleted') {
+		logSecurityEvent(request, 'DELETED_USER_LOGIN_ATTEMPT', { username: userRecord.username });
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'ACCOUNT_DELETED',
+				error: 'This account has been deleted.',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// Verify password using PBKDF2 / SHA-256 fallback
+	const isPasswordValid = await verifyUserPassword(password, userRecord.password_hash, userRecord.salt);
+	if (!isPasswordValid) {
+		logSecurityEvent(request, 'INVALID_PASSWORD', { username: userRecord.username });
+		return secureRes(JSON.stringify({ success: false, error: 'Invalid credentials' }), {
+			status: 401,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Issue JWT with token version
+	const token = await signToken(
+		{
+			uid: userRecord.id,
+			username: userRecord.username,
+			email: userRecord.email,
+			role: userRecord.role || 'user',
+			plan: userRecord.plan || 'free',
+			status: userRecord.status,
+			tv: userRecord.token_version || 1,
+		},
+		env.ADMIN_PASSWORD,
+	);
+
+	const cookieHeader = buildAuthCookie(token, isProduction);
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			token,
+			user: {
+				id: userRecord.id,
+				name: userRecord.name || userRecord.username,
+				username: userRecord.username,
+				email: userRecord.email,
+				role: userRecord.role || 'user',
+				plan: userRecord.plan || 'free',
+				status: userRecord.status,
+			},
+		}),
+		{
+			headers: {
+				'Content-Type': 'application/json',
+				'Set-Cookie': cookieHeader,
+			},
+		},
+	);
+}
+
+async function handleForgotPassword(data, env, secureRes, request) {
+	const { identifier } = data;
+	const rawIdent = (identifier || '').trim();
+	const normIdent = rawIdent.toLowerCase();
+
+	const genericSuccessMsg = 'If an active account exists with that username or email address, a password reset link has been sent.';
+
+	if (!rawIdent) {
+		return secureRes(JSON.stringify({ success: false, error: 'Please enter your username or email address.' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Lookup active user
+	const user = await env.DB.prepare(
+		`SELECT id, name, username, email, status FROM admin_users 
+		 WHERE status = 'active' AND (normalized_username = ? OR normalized_email = ? OR username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE)`
+	)
+		.bind(normIdent, normIdent, rawIdent, rawIdent)
+		.first();
+
+	// If no user exists, or user has no email, return generic success to prevent account enumeration
+	if (!user || !user.email) {
+		logSecurityEvent(request, 'FORGOT_PASSWORD_USER_NOT_FOUND', { identifier: normIdent });
+		return secureRes(JSON.stringify({ success: true, message: genericSuccessMsg }), {
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Generate cryptographically secure random token (32 bytes = 64 hex characters)
+	const rawTokenBytes = new Uint8Array(32);
+	crypto.getRandomValues(rawTokenBytes);
+	const rawToken = Array.from(rawTokenBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+	// Compute SHA-256 hash of the token for storage
+	const enc = new TextEncoder();
+	const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(rawToken));
+	const tokenHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+	const now = Date.now();
+	const expiresAt = now + 60 * 60 * 1000; // 1 hour expiration
+	const tokenId = crypto.randomUUID();
+
+	// Invalidate any older unused reset tokens for this user
+	await env.DB.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL')
+		.bind(now, user.id)
+		.run();
+
+	// Store new reset token
+	await env.DB.prepare(
+		'INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
+	)
+		.bind(tokenId, user.id, tokenHash, expiresAt, now)
+		.run();
+
+	// Determine frontend base URL
+	const originHeader = request.headers.get('Origin');
+	const refererHeader = request.headers.get('Referer');
+	let baseUrl = '';
+	if (originHeader) {
+		baseUrl = originHeader;
+	} else if (refererHeader) {
+		try {
+			baseUrl = new URL(refererHeader).origin;
+		} catch (_) {}
+	}
+	if (!baseUrl) {
+		const host = request.headers.get('Host') || '127.0.0.1:3000';
+		baseUrl = host.includes('localhost') || host.includes('127.0.0.1') ? `http://${host}` : `https://${host}`;
+	}
+
+	const resetUrl = `${baseUrl.replace(/\/+$/, '')}/index.html?mode=reset-password&token=${rawToken}`;
+
+	// Dispatch email
+	await sendPasswordResetEmail({
+		toEmail: user.email,
+		userName: user.name || user.username,
+		resetUrl,
+		env,
+	});
+
+	logSecurityEvent(request, 'FORGOT_PASSWORD_REQUESTED', { username: user.username, email: user.email });
+
+	const isDev = env.ENVIRONMENT !== 'production';
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			message: genericSuccessMsg,
+			...(isDev ? { devResetUrl: resetUrl, devToken: rawToken } : {}),
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
+}
+
+async function handleResetPassword(data, env, secureRes, request) {
+	const { token, password } = data;
+	const now = Date.now();
+
+	if (!token) {
+		return secureRes(
+			JSON.stringify({ success: false, code: 'INVALID_TOKEN', error: 'Reset token is required.' }),
+			{ status: 400, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// Compute SHA-256 hash of provided token
+	const enc = new TextEncoder();
+	const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(token.trim()));
+	const tokenHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+	// Lookup active, unexpired, unused reset token
+	const resetRecord = await env.DB.prepare(
+		'SELECT id, user_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = ?'
+	)
+		.bind(tokenHash)
+		.first();
+
+	if (!resetRecord || resetRecord.used_at !== null || resetRecord.expires_at < now) {
+		logSecurityEvent(request, 'INVALID_PASSWORD_RESET_TOKEN');
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'INVALID_OR_EXPIRED_TOKEN',
+				error: 'This password reset link is invalid or has expired. Please request a new one.',
+			}),
+			{ status: 400, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	const user = await env.DB.prepare('SELECT id, username, status FROM admin_users WHERE id = ?')
+		.bind(resetRecord.user_id)
+		.first();
+
+	if (!user || user.status !== 'active') {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'USER_INACTIVE',
+				error: 'This user account is not active or has been deleted.',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// Hash new password using PBKDF2
+	const salt = crypto.randomUUID();
+	const passwordHash = await hashPassword(password, salt);
+
+	// Batch: update password + increment token_version (invalidating active sessions) + mark token used + audit log
+	const statements = [
+		env.DB.prepare(
+			'UPDATE admin_users SET password_hash = ?, salt = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?'
+		).bind(passwordHash, salt, now, user.id),
+
+		env.DB.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?').bind(now, resetRecord.id),
+
+		env.DB.prepare(
+			'INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, \'PASSWORD_RESET_COMPLETED\', ?, ?, ?, ?)'
+		).bind(crypto.randomUUID(), user.username, user.id, JSON.stringify({ resetAt: now }), now),
+	];
+
+	await env.DB.batch(statements);
+
+	logSecurityEvent(request, 'PASSWORD_RESET_SUCCESSFUL', { username: user.username });
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			message: 'Your password has been reset successfully. You can now sign in with your new password.',
+			username: user.username,
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
 }
 
 async function isAuthenticated(request, env) {
+	let token = null;
 	const auth = request.headers.get('Authorization');
-	if (!auth) return null;
-	const token = auth.replace('Bearer ', '').trim();
+	if (auth && auth.startsWith('Bearer ')) {
+		token = auth.replace('Bearer ', '').trim();
+	} else {
+		token = getCookie(request, 'token');
+	}
 	if (!token) return null;
-	// Verify JWT and return the payload (contains role, username, etc.)
-	return await verifyToken(token, env.ADMIN_PASSWORD);
+
+	const payload = await verifyToken(token, env.ADMIN_PASSWORD);
+	if (!payload) return null;
+
+	if (payload.role === 'superadmin') {
+		return {
+			...payload,
+			role: 'superadmin',
+			storage_provider: 'cloudinary',
+		};
+	}
+
+	const userId = payload.uid || payload.id;
+	const username = payload.username;
+	let userRecord = null;
+
+	const userColumns = `
+		id, name, username, normalized_username, email, normalized_email, role, plan, status, token_version, storage_used_bytes,
+		storage_provider, drive_status, drive_refresh_token_encrypted, drive_root_folder_id, drive_email, drive_connected_at, drive_error_message
+	`;
+
+	if (userId) {
+		userRecord = await env.DB.prepare(`SELECT ${userColumns} FROM admin_users WHERE id = ?`).bind(userId).first();
+	} else if (username) {
+		userRecord = await env.DB.prepare(`SELECT ${userColumns} FROM admin_users WHERE username = ?`).bind(username).first();
+	}
+
+	if (!userRecord) return null;
+
+	if (userRecord.status === 'banned') {
+		const err = new Error('Forbidden: Account is banned');
+		err.status = 403;
+		err.code = 'ACCOUNT_BANNED';
+		throw err;
+	}
+	if (userRecord.status === 'deleted') {
+		const err = new Error('Forbidden: Account is deleted');
+		err.status = 403;
+		err.code = 'ACCOUNT_DELETED';
+		throw err;
+	}
+
+	// Verify token version (immediate session invalidation)
+	if (payload.tv !== undefined && payload.tv !== userRecord.token_version) {
+		return null;
+	}
+
+	return {
+		...payload,
+		...userRecord,
+	};
 }
 
-/**
- * Returns true only if the JWT payload has role === 'superadmin'.
- */
 function isSuperAdmin(user) {
 	return user && user.role === 'superadmin';
 }
@@ -362,7 +1181,6 @@ async function isFormOwner(slugOrId, env, user) {
 	if (isSuperAdmin(user)) return true;
 	const form = await env.DB.prepare('SELECT created_by FROM forms WHERE slug = ? OR id = ?').bind(slugOrId, slugOrId).first();
 	if (!form) return false;
-	// Treat forms with no creator (legacy) as superadmin only, unless the user matches
 	return form.created_by === user.username;
 }
 
@@ -373,55 +1191,644 @@ async function isResponseOwner(responseId, env, user) {
 	return await isFormOwner(response.form_slug, env, user);
 }
 
-// --- Admin User Management ---
+// ==========================================
+// USER DASHBOARD & QUOTA VIEWER
+// ==========================================
 
-async function listAdminUsers(env, secureRes) {
+async function getUserProfileAndQuota(user, env, secureRes) {
+	const limits = await resolveUserLimits(user.id, user.plan, env);
+	let formCount = 0;
+	let respCount = 0;
+
+	if (isSuperAdmin(user)) {
+		const f = await env.DB.prepare('SELECT COUNT(*) as count FROM forms').first();
+		const r = await env.DB.prepare('SELECT COUNT(*) as count FROM responses').first();
+		formCount = f?.count || 0;
+		respCount = r?.count || 0;
+	} else {
+		const f = await env.DB.prepare('SELECT COUNT(*) as count FROM forms WHERE created_by = ?').bind(user.username).first();
+		const r = await env.DB.prepare(
+			'SELECT COUNT(*) as count FROM responses r JOIN forms f ON r.form_slug = f.slug WHERE f.created_by = ?',
+		)
+			.bind(user.username)
+			.first();
+		formCount = f?.count || 0;
+		respCount = r?.count || 0;
+	}
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			user: {
+				id: user.id,
+				name: user.name || user.username,
+				username: user.username,
+				email: user.email,
+				role: user.role || 'user',
+				plan: user.plan || 'free',
+				status: user.status || 'active',
+				storage_provider: user.storage_provider || (isSuperAdmin(user) ? 'cloudinary' : 'none'),
+				drive_status: user.drive_status || 'not_connected',
+				drive_email: user.drive_email || null,
+				drive_connected_at: user.drive_connected_at || null,
+				drive_error_message: user.drive_error_message || null,
+				cloudinary_allowed: isCloudinaryAllowed(user),
+				storage_used_bytes: user.storage_used_bytes || 0,
+			},
+			quota: {
+				plan: user.plan || 'free',
+				forms: { used: formCount, limit: limits.max_forms },
+				responses: { used: respCount, limit: limits.max_total_responses },
+				storageBytes: { used: user.storage_used_bytes || 0, limit: limits.max_storage_bytes },
+				maxFileSize: limits.max_file_size_bytes,
+				maxPagesPerForm: limits.max_pages_per_form,
+				maxFieldsPerForm: limits.max_fields_per_form,
+				maxResponsesPerForm: limits.max_responses_per_form,
+			},
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
+}
+
+// ==========================================
+// SUPER-ADMIN USER MANAGEMENT
+// ==========================================
+
+async function listAdminUsers(env, secureRes, url) {
 	try {
-		const { results } = await env.DB.prepare('SELECT id, username, created_at FROM admin_users ORDER BY created_at ASC').all();
-		return secureRes(JSON.stringify(results || []), { headers: { 'Content-Type': 'application/json' } });
+		const urlObj = new URL(url);
+		const search = urlObj.searchParams.get('search') || '';
+		const statusFilter = urlObj.searchParams.get('status') || '';
+		const planFilter = urlObj.searchParams.get('plan') || '';
+		const page = parseInt(urlObj.searchParams.get('page') || '1', 10);
+		const limit = parseInt(urlObj.searchParams.get('limit') || '50', 10);
+		const offset = (page - 1) * limit;
+
+		let baseQuery = `
+			SELECT u.id, u.name, u.username, u.email, u.role, u.plan, u.status, u.created_at, u.storage_used_bytes,
+			       u.storage_provider, u.drive_status, u.drive_email, u.drive_connected_at, u.drive_error_message,
+			       u.banned_at, u.banned_by, u.ban_reason, u.deleted_at,
+			       (SELECT COUNT(*) FROM forms f WHERE f.created_by = u.username) AS form_count,
+			       (SELECT COUNT(*) FROM responses r JOIN forms f ON r.form_slug = f.slug WHERE f.created_by = u.username) AS response_count
+			FROM admin_users u
+			WHERE 1=1
+		`;
+		let countQuery = `SELECT COUNT(*) AS total FROM admin_users u WHERE 1=1`;
+		const params = [];
+		const countParams = [];
+
+		if (search) {
+			const s = `%${search.trim().toLowerCase()}%`;
+			baseQuery += ` AND (LOWER(u.username) LIKE ? OR LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?)`;
+			countQuery += ` AND (LOWER(u.username) LIKE ? OR LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?)`;
+			params.push(s, s, s);
+			countParams.push(s, s, s);
+		}
+
+		if (statusFilter && statusFilter !== 'all') {
+			baseQuery += ` AND u.status = ?`;
+			countQuery += ` AND u.status = ?`;
+			params.push(statusFilter);
+			countParams.push(statusFilter);
+		} else {
+			baseQuery += ` AND u.status != 'deleted'`;
+			countQuery += ` AND u.status != 'deleted'`;
+		}
+
+		if (planFilter && planFilter !== 'all') {
+			baseQuery += ` AND u.plan = ?`;
+			countQuery += ` AND u.plan = ?`;
+			params.push(planFilter);
+			countParams.push(planFilter);
+		}
+
+		baseQuery += ` ORDER BY u.created_at DESC LIMIT ? OFFSET ?`;
+		params.push(limit, offset);
+
+		let userStmt = env.DB.prepare(baseQuery);
+		if (params.length > 0) userStmt = userStmt.bind(...params);
+		const { results } = await userStmt.all();
+
+		let countStmt = env.DB.prepare(countQuery);
+		if (countParams.length > 0) countStmt = countStmt.bind(...countParams);
+		const totalRow = await countStmt.first();
+
+		return secureRes(
+			JSON.stringify({
+				success: true,
+				users: results || [],
+				pagination: {
+					page,
+					limit,
+					total: totalRow?.total || 0,
+				},
+			}),
+			{ headers: { 'Content-Type': 'application/json' } },
+		);
 	} catch (e) {
 		console.error('listAdminUsers error:', e);
-		return secureRes(JSON.stringify({ error: e.message }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
 	}
 }
 
-async function createAdminUser(data, env, secureRes) {
-	const { username, password } = data;
+async function createAdminUser(data, env, secureRes, currentUser) {
+	const { username, password, name, email, role, plan } = data;
+	const normUsername = username.trim().toLowerCase();
+	const normEmail = email ? email.trim().toLowerCase() : null;
 
-	// Check if username already exists
-	const existing = await env.DB.prepare('SELECT id FROM admin_users WHERE username = ?').bind(username.trim()).first();
+	const reserved = await env.DB.prepare(
+		'SELECT id, normalized_value FROM reserved_identities WHERE normalized_value = ? OR (normalized_value = ? AND ? IS NOT NULL)',
+	)
+		.bind(normUsername, normEmail || '', normEmail)
+		.first();
 
-	if (existing) {
-		return secureRes(JSON.stringify({ error: `Username "${username}" is already taken.` }), {
+	if (reserved) {
+		return secureRes(JSON.stringify({ success: false, error: `Identity "${reserved.normalized_value}" is permanently reserved.` }), {
 			status: 409,
 			headers: { 'Content-Type': 'application/json' },
 		});
 	}
+
+	const existing = await env.DB.prepare(
+		'SELECT id FROM admin_users WHERE status != \'deleted\' AND (normalized_username = ? OR (normalized_email = ? AND ? IS NOT NULL))',
+	)
+		.bind(normUsername, normEmail || '', normEmail)
+		.first();
+
+	if (existing) {
+		return secureRes(JSON.stringify({ success: false, error: `User with username "${username}" or email already exists.` }), {
+			status: 409,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Clean up any soft-deleted account with this username or email
+	await env.DB.prepare(
+		'DELETE FROM admin_users WHERE status = \'deleted\' AND (normalized_username = ? OR (normalized_email = ? AND ? IS NOT NULL))',
+	)
+		.bind(normUsername, normEmail || '', normEmail)
+		.run();
 
 	const id = crypto.randomUUID();
 	const salt = crypto.randomUUID();
 	const password_hash = await hashPassword(password, salt);
 	const now = Date.now();
 
-	await env.DB.prepare('INSERT INTO admin_users (id, username, password_hash, salt, created_at) VALUES (?, ?, ?, ?, ?)')
-		.bind(id, username.trim().toLowerCase(), password_hash, salt, now)
+	await env.DB.prepare(
+		`
+		INSERT INTO admin_users (
+			id, name, username, normalized_username, email, normalized_email,
+			password_hash, salt, role, plan, status, token_version, storage_used_bytes, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, 0, ?, ?)
+	`,
+	)
+		.bind(
+			id,
+			name ? name.trim() : username.trim(),
+			username.trim(),
+			normUsername,
+			email ? email.trim() : null,
+			normEmail,
+			password_hash,
+			salt,
+			role || 'admin',
+			plan || 'admin',
+			now,
+			now,
+		)
 		.run();
 
-	return secureRes(JSON.stringify({ success: true, id, username: username.trim().toLowerCase() }), {
+	// Log audit
+	await env.DB.prepare(
+		'INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, "USER_CREATED", ?, ?, ?, ?)',
+	)
+		.bind(crypto.randomUUID(), currentUser.username || 'superadmin', id, JSON.stringify({ username: normUsername, role, plan }), now)
+		.run();
+
+	return secureRes(JSON.stringify({ success: true, id, username: username.trim() }), {
 		status: 201,
 		headers: { 'Content-Type': 'application/json' },
 	});
 }
 
-async function deleteAdminUser(id, env, secureRes) {
-	const existing = await env.DB.prepare('SELECT id FROM admin_users WHERE id = ?').bind(id).first();
-
-	if (!existing) {
-		return secureRes(JSON.stringify({ error: 'User not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+async function banAdminUser(targetId, reason, env, secureRes, currentUser) {
+	if (targetId === '1' || targetId === 'superadmin' || targetId.toLowerCase() === 'admin') {
+		return secureRes(JSON.stringify({ success: false, error: 'Super-admin cannot be banned.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
 	}
 
-	await env.DB.prepare('DELETE FROM admin_users WHERE id = ?').bind(id).run();
-	return secureRes(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } });
+	const target = await env.DB.prepare('SELECT id, username, normalized_username, email, normalized_email, role, status FROM admin_users WHERE id = ?')
+		.bind(targetId)
+		.first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Super-admin protection
+	if (target.role === 'superadmin' || target.username.toLowerCase() === 'admin' || target.id === '1') {
+		return secureRes(JSON.stringify({ success: false, error: 'Super-admin cannot be banned.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Cannot ban self
+	if (target.id === currentUser.id || target.username === currentUser.username) {
+		return secureRes(JSON.stringify({ success: false, error: 'You cannot ban your own account.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	const normUser = target.normalized_username || target.username.toLowerCase();
+	const normEmail = target.normalized_email || (target.email ? target.email.toLowerCase() : null);
+
+	const statements = [
+		env.DB.prepare(
+			`UPDATE admin_users SET status = 'banned', banned_at = ?, banned_by = ?, ban_reason = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?`,
+		).bind(now, currentUser.username || 'superadmin', reason, now, targetId),
+
+		env.DB.prepare(
+			`INSERT OR IGNORE INTO reserved_identities (id, identity_type, normalized_value, reason, user_id, created_at, created_by) VALUES (?, 'username', ?, ?, ?, ?, ?)`,
+		).bind(crypto.randomUUID(), normUser, `User banned: ${reason}`, targetId, now, currentUser.username || 'superadmin'),
+
+		env.DB.prepare(
+			`INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, 'USER_BANNED', ?, ?, ?, ?)`,
+		).bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify({ reason }), now),
+	];
+
+	if (normEmail) {
+		statements.push(
+			env.DB.prepare(
+				`INSERT OR IGNORE INTO reserved_identities (id, identity_type, normalized_value, reason, user_id, created_at, created_by) VALUES (?, 'email', ?, ?, ?, ?, ?)`,
+			).bind(crypto.randomUUID(), normEmail, `User banned: ${reason}`, targetId, now, currentUser.username || 'superadmin'),
+		);
+	}
+
+	await env.DB.batch(statements);
+	return secureRes(JSON.stringify({ success: true, message: `User "${target.username}" has been banned.` }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function unbanAdminUser(targetId, env, secureRes, currentUser) {
+	const target = await env.DB.prepare('SELECT id, username, role, status FROM admin_users WHERE id = ?').bind(targetId).first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	// Token version incremented on unban: user's old sessions do not restore; must log in again
+	const statements = [
+		env.DB.prepare(
+			`UPDATE admin_users SET status = 'active', banned_at = NULL, banned_by = NULL, ban_reason = NULL, token_version = token_version + 1, updated_at = ? WHERE id = ?`,
+		).bind(now, targetId),
+
+		env.DB.prepare(
+			`DELETE FROM reserved_identities WHERE user_id = ?`,
+		).bind(targetId),
+
+		env.DB.prepare(
+			`INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, 'USER_UNBANNED', ?, ?, ?, ?)`,
+		).bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify({ restored: true }), now),
+	];
+
+	await env.DB.batch(statements);
+	return secureRes(JSON.stringify({ success: true, message: `User "${target.username}" has been unbanned.` }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function deleteAdminUser(targetId, reason, env, secureRes, currentUser) {
+	if (targetId === '1' || targetId === 'superadmin' || targetId.toLowerCase() === 'admin') {
+		return secureRes(JSON.stringify({ success: false, error: 'Super-admin cannot be deleted.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const target = await env.DB.prepare('SELECT id, username, normalized_username, email, normalized_email, role, status FROM admin_users WHERE id = ?')
+		.bind(targetId)
+		.first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Super-admin protection
+	if (target.role === 'superadmin' || target.username.toLowerCase() === 'admin' || target.id === '1') {
+		return secureRes(JSON.stringify({ success: false, error: 'Super-admin cannot be deleted.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Cannot delete self
+	if (target.id === currentUser.id || target.username === currentUser.username) {
+		return secureRes(JSON.stringify({ success: false, error: 'You cannot delete your own account.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+
+	// Soft-delete user & record audit log (identities are NOT reserved so user can sign up again later)
+	const statements = [
+		env.DB.prepare(
+			`UPDATE admin_users SET status = 'deleted', deleted_at = ?, deleted_by = ?, delete_reason = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?`,
+		).bind(now, currentUser.username || 'superadmin', reason, now, targetId),
+
+		env.DB.prepare(
+			`INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, 'USER_DELETED', ?, ?, ?, ?)`,
+		).bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify({ reason }), now),
+	];
+
+	await env.DB.batch(statements);
+	return secureRes(JSON.stringify({ success: true, message: `User "${target.username}" deleted.` }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function bulkDeleteAdminUsers(userIds, reason, env, secureRes, currentUser) {
+	if (!Array.isArray(userIds) || userIds.length === 0) {
+		return secureRes(JSON.stringify({ success: false, error: 'No user IDs provided' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const cleanIds = Array.from(new Set(userIds.map(id => String(id).trim()).filter(Boolean)));
+	if (cleanIds.length === 0) {
+		return secureRes(JSON.stringify({ success: false, error: 'No valid user IDs provided' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const currentUserIdStr = currentUser?.id ? String(currentUser.id) : null;
+	const currentUserNameLower = currentUser?.username ? currentUser.username.toLowerCase() : '';
+
+	const candidateIds = [];
+	const skippedUsers = [];
+
+	for (const id of cleanIds) {
+		const idLower = id.toLowerCase();
+		if (id === '1' || idLower === 'superadmin' || idLower === 'admin' || id === currentUserIdStr || idLower === currentUserNameLower) {
+			skippedUsers.push({ id, reason: 'Protected account' });
+		} else {
+			candidateIds.push(id);
+		}
+	}
+
+	if (candidateIds.length === 0) {
+		return secureRes(JSON.stringify({
+			success: false,
+			error: 'None of the requested user IDs can be deleted (protected accounts)',
+			skipped: skippedUsers,
+		}), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const placeholders = candidateIds.map(() => '?').join(',');
+	const usersResult = await env.DB.prepare(
+		`SELECT id, username, normalized_username, email, normalized_email, role, status FROM admin_users WHERE id IN (${placeholders})`
+	).bind(...candidateIds).all();
+
+	const candidates = usersResult?.results || [];
+	if (candidates.length === 0) {
+		return secureRes(JSON.stringify({ success: false, error: 'No matching users found to delete' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const eligibleUsers = [];
+
+	for (const u of candidates) {
+		const uIdStr = String(u.id);
+		const uNameLower = (u.username || '').toLowerCase();
+
+		if (u.role === 'superadmin' || uNameLower === 'admin' || uIdStr === '1' || uIdStr === currentUserIdStr || uNameLower === currentUserNameLower) {
+			skippedUsers.push({ id: u.id, username: u.username, reason: 'Protected account' });
+		} else if (u.status === 'deleted') {
+			skippedUsers.push({ id: u.id, username: u.username, reason: 'Already deleted' });
+		} else {
+			eligibleUsers.push(u);
+		}
+	}
+
+	if (eligibleUsers.length === 0) {
+		return secureRes(JSON.stringify({
+			success: false,
+			error: 'None of the selected users could be deleted (accounts may be protected or already deleted)',
+			skipped: skippedUsers,
+		}), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	const actor = currentUser.username || 'superadmin';
+	const allStatements = [];
+
+	for (const target of eligibleUsers) {
+		allStatements.push(
+			env.DB.prepare(
+				`UPDATE admin_users SET status = 'deleted', deleted_at = ?, deleted_by = ?, delete_reason = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?`,
+			).bind(now, actor, reason, now, target.id)
+		);
+
+		allStatements.push(
+			env.DB.prepare(
+				`INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, 'USER_DELETED', ?, ?, ?, ?)`,
+			).bind(crypto.randomUUID(), actor, target.id, JSON.stringify({ reason, bulk: true }), now)
+		);
+	}
+
+	const BATCH_SIZE = 50;
+	for (let i = 0; i < allStatements.length; i += BATCH_SIZE) {
+		const chunk = allStatements.slice(i, i + BATCH_SIZE);
+		await env.DB.batch(chunk);
+	}
+
+	return secureRes(JSON.stringify({
+		success: true,
+		message: `Successfully deleted ${eligibleUsers.length} user(s).`,
+		deletedCount: eligibleUsers.length,
+		skippedCount: skippedUsers.length,
+		deletedUsernames: eligibleUsers.map(u => u.username),
+		skipped: skippedUsers,
+	}), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function updateUserPlan(targetId, newPlan, env, secureRes, currentUser) {
+	if (targetId === '1' || targetId === 'superadmin' || targetId.toLowerCase() === 'admin') {
+		return secureRes(JSON.stringify({ success: false, error: 'Cannot modify super-admin plan.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const target = await env.DB.prepare('SELECT id, username, role, plan FROM admin_users WHERE id = ?').bind(targetId).first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	if (target.role === 'superadmin' || target.username.toLowerCase() === 'admin' || target.id === '1') {
+		return secureRes(JSON.stringify({ success: false, error: 'Cannot modify super-admin plan.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	await env.DB.prepare('UPDATE admin_users SET plan = ?, updated_at = ? WHERE id = ?').bind(newPlan, now, targetId).run();
+
+	await env.DB.prepare(
+		'INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, "PLAN_CHANGED", ?, ?, ?, ?)',
+	)
+		.bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify({ oldPlan: target.plan, newPlan }), now)
+		.run();
+
+	return secureRes(JSON.stringify({ success: true, message: `Plan for "${target.username}" updated to ${newPlan}.` }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function updateUserLimits(targetId, limits, env, secureRes, currentUser) {
+	const target = await env.DB.prepare('SELECT id, username, role FROM admin_users WHERE id = ?').bind(targetId).first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	await env.DB.prepare(
+		`
+		INSERT INTO plan_overrides (
+			user_id, max_forms, max_pages_per_form, max_fields_per_form,
+			max_responses_per_form, max_total_responses, max_storage_bytes,
+			max_file_size_bytes, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET
+			max_forms = excluded.max_forms,
+			max_pages_per_form = excluded.max_pages_per_form,
+			max_fields_per_form = excluded.max_fields_per_form,
+			max_responses_per_form = excluded.max_responses_per_form,
+			max_total_responses = excluded.max_total_responses,
+			max_storage_bytes = excluded.max_storage_bytes,
+			max_file_size_bytes = excluded.max_file_size_bytes,
+			updated_at = excluded.updated_at
+	`,
+	)
+		.bind(
+			targetId,
+			limits.max_forms ?? null,
+			limits.max_pages_per_form ?? null,
+			limits.max_fields_per_form ?? null,
+			limits.max_responses_per_form ?? null,
+			limits.max_total_responses ?? null,
+			limits.max_storage_bytes ?? null,
+			limits.max_file_size_bytes ?? null,
+			now,
+		)
+		.run();
+
+	await env.DB.prepare(
+		'INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, "LIMITS_OVERRIDDEN", ?, ?, ?, ?)',
+	)
+		.bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify(limits), now)
+		.run();
+
+	return secureRes(JSON.stringify({ success: true, message: `Limits updated for "${target.username}".` }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
+}
+
+async function updateUserStorageProvider(targetId, newProvider, env, secureRes, currentUser) {
+	if (targetId === '1' || targetId === 'superadmin' || targetId.toLowerCase() === 'admin') {
+		return secureRes(JSON.stringify({ success: false, error: 'Cannot modify super-admin storage provider.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const target = await env.DB.prepare('SELECT id, username, role, plan, storage_provider FROM admin_users WHERE id = ?').bind(targetId).first();
+
+	if (!target) {
+		return secureRes(JSON.stringify({ success: false, error: 'User not found' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	if (target.role === 'superadmin' || target.username.toLowerCase() === 'admin' || target.id === '1') {
+		return secureRes(JSON.stringify({ success: false, error: 'Cannot modify super-admin storage provider.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	// Cloudinary can ONLY be assigned to Admin accounts
+	if (newProvider === 'cloudinary' && target.role !== 'admin') {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'STORAGE_PROVIDER_NOT_ALLOWED',
+				error: 'Cloudinary storage can only be assigned to Admin accounts created or managed by superadmin.',
+				message: 'Cloudinary storage can only be assigned to Admin accounts created or managed by superadmin.',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	const now = Date.now();
+	await env.DB.prepare('UPDATE admin_users SET storage_provider = ?, updated_at = ? WHERE id = ?').bind(newProvider, now, targetId).run();
+
+	await env.DB.prepare(
+		'INSERT INTO audit_logs (id, action, actor_id, target_user_id, details, created_at) VALUES (?, "STORAGE_PROVIDER_CHANGED", ?, ?, ?, ?)',
+	)
+		.bind(crypto.randomUUID(), currentUser.username || 'superadmin', targetId, JSON.stringify({ oldProvider: target.storage_provider, newProvider }), now)
+		.run();
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			message: `Storage provider for "${target.username}" updated to ${newProvider}.`,
+			storage_provider: newProvider,
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
 }
 
 async function updateAdminPassword(username, newPassword, env, secureRes) {
@@ -434,7 +1841,10 @@ async function updateAdminPassword(username, newPassword, env, secureRes) {
 		const newSalt = crypto.randomUUID();
 		const newHash = await hashPassword(newPassword, newSalt);
 
-		await env.DB.prepare('UPDATE admin_users SET password_hash = ?, salt = ? WHERE username = ?').bind(newHash, newSalt, username).run();
+		// Increment token_version so old sessions are terminated on password change
+		await env.DB.prepare('UPDATE admin_users SET password_hash = ?, salt = ?, token_version = token_version + 1, updated_at = ? WHERE username = ?')
+			.bind(newHash, newSalt, Date.now(), username)
+			.run();
 
 		return secureRes(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } });
 	} catch (e) {
@@ -443,18 +1853,20 @@ async function updateAdminPassword(username, newPassword, env, secureRes) {
 	}
 }
 
-// Database Helpers
+// ==========================================
+// FORM MANAGEMENT & QUOTA ENFORCEMENT
+// ==========================================
 
 async function getFormBySlug(slug, env, secureRes) {
-	// Parameterized query: SAFE
 	const form = await env.DB.prepare('SELECT * FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
-
-	if (!form) return secureRes('Form not found', { status: 404 });
+	if (!form) return secureRes(JSON.stringify({ error: 'Form not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+	const parsedDesign = JSON.parse(form.design || '{}');
 	return secureRes(
 		JSON.stringify({
 			...form,
-			config: JSON.parse(form.config),
-			design: JSON.parse(form.design),
+			description: parsedDesign?.formDescription || '',
+			config: JSON.parse(form.config || '[]'),
+			design: parsedDesign,
 		}),
 		{ headers: { 'Content-Type': 'application/json' } },
 	);
@@ -462,12 +1874,9 @@ async function getFormBySlug(slug, env, secureRes) {
 
 async function getAllForms(env, secureRes, user) {
 	try {
-		// Lazy migration: ensure created_by column exists
 		try {
 			await env.DB.prepare('ALTER TABLE forms ADD COLUMN created_by TEXT').run();
-		} catch (e) {
-			// Ignore if column already exists
-		}
+		} catch (_) {}
 
 		let stmt;
 		if (isSuperAdmin(user)) {
@@ -479,12 +1888,16 @@ async function getAllForms(env, secureRes, user) {
 		}
 
 		const results = stmt.results || [];
-		const forms = results.map((r) => ({
-			...r,
-			date: new Date(r.updated_at).toLocaleDateString(),
-			config: JSON.parse(r.config),
-			design: JSON.parse(r.design),
-		}));
+		const forms = results.map((r) => {
+			const parsedDesign = JSON.parse(r.design || '{}');
+			return {
+				...r,
+				date: new Date(r.updated_at).toLocaleDateString(),
+				description: parsedDesign?.formDescription || '',
+				config: JSON.parse(r.config || '[]'),
+				design: parsedDesign,
+			};
+		});
 		return secureRes(JSON.stringify(forms), { headers: { 'Content-Type': 'application/json' } });
 	} catch (e) {
 		console.error('getAllForms error:', e);
@@ -493,18 +1906,79 @@ async function getAllForms(env, secureRes, user) {
 }
 
 async function saveForm(data, env, secureRes, user) {
+	const limits = await resolveUserLimits(user.id, user.plan, env);
+
+	// Quota Check: Maximum Forms
+	if (!isSuperAdmin(user)) {
+		const countRow = await env.DB.prepare('SELECT COUNT(*) as count FROM forms WHERE created_by = ?').bind(user.username).first();
+		const currentForms = countRow?.count || 0;
+		if (currentForms >= limits.max_forms) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'PLAN_LIMIT_REACHED',
+					message: `Your ${user.plan ? user.plan.charAt(0).toUpperCase() + user.plan.slice(1) : 'Free'} plan allows a maximum of ${limits.max_forms} forms.`,
+					limit: limits.max_forms,
+					usage: currentForms,
+					resource: 'forms',
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
+
 	const title = data.title && data.title.trim() ? data.title.trim() : 'Untitled Form';
-	const description = data.description || '';
+	const description = data.description || (data.design && data.design.formDescription) || '';
 	const fields = data.fields || [];
+
+	// Quota Check: Fields per form
+	if (fields.length > limits.max_fields_per_form) {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'PLAN_LIMIT_REACHED',
+				message: `Your plan allows a maximum of ${limits.max_fields_per_form} fields per form.`,
+				limit: limits.max_fields_per_form,
+				usage: fields.length,
+				resource: 'fields',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// Quota Check: Pages per form
+	const pageCount = fields.filter((f) => f.type === 'section_break').length + 1;
+	if (pageCount > limits.max_pages_per_form) {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'PLAN_LIMIT_REACHED',
+				message: `Your plan allows a maximum of ${limits.max_pages_per_form} pages per form.`,
+				limit: limits.max_pages_per_form,
+				usage: pageCount,
+				resource: 'pages',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
 	const design = data.design || {
 		themeColor: '#db4437',
 		formTitle: title,
 		formDescription: description,
 	};
-	const responseLimit = data.responseLimit || null;
+
+	const protectionMode = data.multipleResponseProtection || design.multipleResponseProtection || 'standard';
+	if (protectionMode === 'strong') {
+		return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and cannot be saved.' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
 
 	const cleanDesign = {
 		...design,
+		multipleResponseProtection: protectionMode,
 		banner: design.banner || null,
 		logoLight: design.logoLight || null,
 		logoDark: design.logoDark || null,
@@ -512,7 +1986,24 @@ async function saveForm(data, env, secureRes, user) {
 		formDescription: description,
 		responseLimit: data.responseLimit || design.responseLimit || null,
 		closingDate: data.closingDate || design.closingDate || null,
+		allowMultipleResponses: data.allowMultipleResponses !== undefined ? Boolean(data.allowMultipleResponses) : design.allowMultipleResponses !== false,
 	};
+
+	// Storage Policy Check: Free users must connect Google Drive for file/image fields, banners, logos
+	const hasStorageFeatures = fields.some((f) => f.type === 'file' || f.type === 'image') || Boolean(cleanDesign.banner || cleanDesign.logoLight || cleanDesign.logoDark);
+	if (!isSuperAdmin(user) && user.storage_provider !== 'cloudinary' && user.storage_provider !== 'google_drive') {
+		if (hasStorageFeatures) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'STORAGE_NOT_CONFIGURED',
+					error: 'Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.',
+					message: 'Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.',
+				}),
+				{ status: 400, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
 
 	let baseSlug = title
 		.toLowerCase()
@@ -522,7 +2013,6 @@ async function saveForm(data, env, secureRes, user) {
 
 	let slug = baseSlug;
 	let counter = 0;
-
 	let exists = true;
 	while (exists) {
 		const check = await env.DB.prepare('SELECT id FROM forms WHERE slug = ?').bind(slug).first();
@@ -538,22 +2028,32 @@ async function saveForm(data, env, secureRes, user) {
 	const now = Date.now();
 	const creator = user && user.username ? user.username : 'superadmin';
 
+	// Offload sanitized form definition to owner's Google Drive if connected
+	let driveFileId = null;
+	if (user && user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
+		try {
+			const accessToken = await getValidDriveAccessToken(user, env);
+			driveFileId = await saveFormDefinitionToDrive(accessToken, user, id, {
+				id,
+				slug,
+				title,
+				fields,
+				design: cleanDesign,
+				status: 'open',
+				version: 1,
+			});
+		} catch (driveErr) {
+			console.warn('[DRIVE_FORM_OFFLOAD_WARNING]', driveErr.message);
+		}
+	}
+
 	await env.DB.prepare(
 		`
-        INSERT INTO forms (id, slug, name, config, design, status, created_at, updated_at, created_by)
-        VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)
-    `,
+		INSERT INTO forms (id, slug, name, config, design, status, created_at, updated_at, created_by, storage_provider, drive_file_id, version)
+		VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, 1)
+	`,
 	)
-		.bind(
-			id,
-			slug,
-			title,
-			JSON.stringify(fields), // Config maps to fields array
-			JSON.stringify(cleanDesign),
-			now,
-			now,
-			creator,
-		)
+		.bind(id, slug, title, JSON.stringify(fields), JSON.stringify(cleanDesign), now, now, creator, user?.storage_provider || 'none', driveFileId)
 		.run();
 
 	return secureRes(JSON.stringify({ success: true, id, slug }), {
@@ -566,55 +2066,132 @@ async function updateForm(targetId, data, env, secureRes, user) {
 	if (!(await isFormOwner(targetId, env, user))) {
 		return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
 	}
-	const {
-		title: updatedTitle,
-		description: updatedDescription,
-		fields: updatedFields,
-		design: updatedDesign,
-		responseLimit: updatedResponseLimit,
-	} = data;
 
-	const formRecord = await env.DB.prepare(`SELECT slug FROM forms WHERE id=?`).bind(targetId).first();
+	const limits = await resolveUserLimits(user.id, user.plan, env);
+	const { title: updatedTitle, description: updatedDescription, fields: updatedFields, design: updatedDesign, responseLimit: updatedResponseLimit } = data;
+
+	if (updatedFields) {
+		if (updatedFields.length > limits.max_fields_per_form) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'PLAN_LIMIT_REACHED',
+					message: `Your plan allows a maximum of ${limits.max_fields_per_form} fields per form.`,
+					limit: limits.max_fields_per_form,
+					usage: updatedFields.length,
+					resource: 'fields',
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+		const pageCount = updatedFields.filter((f) => f.type === 'section_break').length + 1;
+		if (pageCount > limits.max_pages_per_form) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'PLAN_LIMIT_REACHED',
+					message: `Your plan allows a maximum of ${limits.max_pages_per_form} pages per form.`,
+					limit: limits.max_pages_per_form,
+					usage: pageCount,
+					resource: 'pages',
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
+
+	const formRecord = await env.DB.prepare(`SELECT id, slug, name, config, design FROM forms WHERE id=? OR slug=?`).bind(targetId, targetId).first();
 	if (!formRecord) {
 		return secureRes(JSON.stringify({ error: 'Form not found' }), {
 			status: 404,
 			headers: { 'Content-Type': 'application/json' },
 		});
 	}
+	const resolvedId = formRecord.id;
 	const formSlug = formRecord.slug;
 	const updateTime = Date.now();
 
+	const resolvedTitle = updatedTitle !== undefined ? updatedTitle : (formRecord.name || 'Untitled Form');
+	const resolvedFields = updatedFields !== undefined ? updatedFields : JSON.parse(formRecord.config || '[]');
+	const existingDesign = JSON.parse(formRecord.design || '{}');
+
+	const resolvedDesc =
+		updatedDescription !== undefined && updatedDescription !== null && updatedDescription !== ''
+			? updatedDescription
+			: updatedDesign && updatedDesign.formDescription
+				? updatedDesign.formDescription
+				: (existingDesign.formDescription || '');
+
+	const updatedProtectionMode = data.multipleResponseProtection || updatedDesign?.multipleResponseProtection || existingDesign.multipleResponseProtection || 'standard';
+	if (updatedProtectionMode === 'strong') {
+		return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and cannot be saved.' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
 	const cleanDesign = {
-		...updatedDesign,
-		banner: updatedDesign.banner || null,
-		logoLight: updatedDesign.logoLight || null,
-		logoDark: updatedDesign.logoDark || null,
-		formTitle: updatedTitle,
-		formDescription: updatedDescription || '',
-		responseLimit: updatedResponseLimit || updatedDesign.responseLimit || null,
-		closingDate: data.closingDate || updatedDesign.closingDate || null,
+		...existingDesign,
+		...(updatedDesign || {}),
+		multipleResponseProtection: updatedProtectionMode,
+		banner: updatedDesign?.banner !== undefined ? updatedDesign.banner : (existingDesign.banner || null),
+		logoLight: updatedDesign?.logoLight !== undefined ? updatedDesign.logoLight : (existingDesign.logoLight || null),
+		logoDark: updatedDesign?.logoDark !== undefined ? updatedDesign.logoDark : (existingDesign.logoDark || null),
+		formTitle: resolvedTitle,
+		formDescription: resolvedDesc,
+		responseLimit: updatedResponseLimit !== undefined ? updatedResponseLimit : (updatedDesign?.responseLimit !== undefined ? updatedDesign.responseLimit : (existingDesign.responseLimit || null)),
+		closingDate: data.closingDate !== undefined ? data.closingDate : (updatedDesign?.closingDate !== undefined ? updatedDesign.closingDate : (existingDesign.closingDate || null)),
+		allowMultipleResponses:
+			data.allowMultipleResponses !== undefined ? Boolean(data.allowMultipleResponses) : (updatedDesign?.allowMultipleResponses !== undefined ? Boolean(updatedDesign.allowMultipleResponses) : existingDesign.allowMultipleResponses !== false),
 	};
+
+	// Storage Policy Check: Free users must connect Google Drive for file/image fields, banners, logos
+	const hasStorageFeatures = resolvedFields.some((f) => f.type === 'file' || f.type === 'image') || Boolean(cleanDesign.banner || cleanDesign.logoLight || cleanDesign.logoDark);
+	if (!isSuperAdmin(user) && user.storage_provider !== 'cloudinary' && user.storage_provider !== 'google_drive') {
+		if (hasStorageFeatures) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'STORAGE_NOT_CONFIGURED',
+					error: 'Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.',
+					message: 'Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.',
+				}),
+				{ status: 400, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
+
+	let driveFileId = formRecord.drive_file_id || null;
+	if (user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
+		try {
+			const accessToken = await getValidDriveAccessToken(user, env);
+			driveFileId = await saveFormDefinitionToDrive(accessToken, user, resolvedId, {
+				id: resolvedId,
+				slug: formSlug,
+				title: resolvedTitle,
+				fields: resolvedFields,
+				design: cleanDesign,
+				status: formRecord.status || 'open',
+				version: (formRecord.version || 1) + 1,
+			});
+		} catch (e) {
+			console.warn('[DRIVE_FORM_UPDATE_WARNING]', e.message);
+		}
+	}
 
 	await env.DB.prepare(
 		`
-        UPDATE forms 
-        SET name=?, config=?, design=?, updated_at=?
-        WHERE id=?
-    `,
+		UPDATE forms 
+		SET name=?, config=?, design=?, updated_at=?, storage_provider=?, drive_file_id=?, version=version+1
+		WHERE id=?
+	`,
 	)
-		.bind(updatedTitle, JSON.stringify(updatedFields), JSON.stringify(cleanDesign), updateTime, targetId)
+		.bind(resolvedTitle, JSON.stringify(resolvedFields), JSON.stringify(cleanDesign), updateTime, user.storage_provider || 'none', driveFileId, resolvedId)
 		.run();
 
-	return secureRes(
-		JSON.stringify({
-			success: true,
-			id: targetId,
-			slug: formSlug,
-		}),
-		{
-			headers: { 'Content-Type': 'application/json' },
-		},
-	);
+	return secureRes(JSON.stringify({ success: true, id: resolvedId, slug: formSlug }), {
+		headers: { 'Content-Type': 'application/json' },
+	});
 }
 
 async function deleteForm(slug, env, secureRes, user) {
@@ -624,6 +2201,58 @@ async function deleteForm(slug, env, secureRes, user) {
 	await env.DB.prepare('DELETE FROM forms WHERE slug = ?').bind(slug).run();
 	await env.DB.prepare('DELETE FROM responses WHERE form_slug = ?').bind(slug).run();
 	return secureRes(JSON.stringify({ status: 'deleted' }), { headers: { 'Content-Type': 'application/json' } });
+}
+
+async function bulkDeleteForms(slugs, env, secureRes, user) {
+	if (!Array.isArray(slugs) || slugs.length === 0) {
+		return secureRes(JSON.stringify({ error: 'No form slugs provided' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const validSlugs = slugs.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+	if (validSlugs.length === 0) {
+		return secureRes(JSON.stringify({ error: 'Invalid form slugs provided' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const authorizedSlugs = [];
+	for (const slug of validSlugs) {
+		if (await isFormOwner(slug, env, user)) {
+			authorizedSlugs.push(slug);
+		}
+	}
+
+	if (authorizedSlugs.length === 0) {
+		return secureRes(JSON.stringify({ error: 'Forbidden: No permission to delete the specified forms' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const statements = [];
+	for (const slug of authorizedSlugs) {
+		statements.push(env.DB.prepare('DELETE FROM forms WHERE slug = ?').bind(slug));
+		statements.push(env.DB.prepare('DELETE FROM responses WHERE form_slug = ?').bind(slug));
+		statements.push(env.DB.prepare('DELETE FROM form_stats WHERE form_slug = ?').bind(slug));
+	}
+
+	if (statements.length > 0) {
+		await env.DB.batch(statements);
+	}
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			status: 'deleted',
+			count: authorizedSlugs.length,
+			slugs: authorizedSlugs,
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
 }
 
 async function updateFormStatus(slug, status, env, secureRes, user) {
@@ -638,13 +2267,599 @@ async function updateFormStatus(slug, status, env, secureRes, user) {
 	});
 }
 
-async function submitResponse(slug, request, env, secureRes) {
-	// 1. Validate Payload Size first
-	const body = await parseAndValidate(request, null, 51200);
+// ==========================================
+// ROLE-BASED STORAGE & ASSET MANAGEMENT
+// ==========================================
 
+function escapeHtml(str) {
+	if (!str) return '';
+	return String(str)
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+async function handleGoogleOAuthStart(user, url, env, secureRes) {
+	try {
+		const redirectUri = url.searchParams.get('redirect_uri') || env.GOOGLE_REDIRECT_URI;
+		const authUrl = await getGoogleAuthUrl(user.id, env, redirectUri);
+		return secureRes(JSON.stringify({ success: true, url: authUrl }), {
+			headers: { 'Content-Type': 'application/json' },
+		});
+	} catch (e) {
+		console.error('handleGoogleOAuthStart error:', e.message);
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+}
+
+async function handleGoogleOAuthCallback(url, env, secureRes, request) {
+	const code = url.searchParams.get('code');
+	const state = url.searchParams.get('state');
+	const error = url.searchParams.get('error');
+
+	if (error) {
+		return new Response(
+			`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:30px;text-align:center;">
+				<h2>Google Connection Cancelled</h2>
+				<p>Error: ${escapeHtml(error)}</p>
+				<script>if(window.opener){window.opener.postMessage({type:'GOOGLE_DRIVE_ERROR',error:'${escapeHtml(error)}'},'*');window.close();}</script>
+			</body></html>`,
+			{ status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+		);
+	}
+
+	if (!code || !state) {
+		return new Response('Missing code or state parameter', { status: 400 });
+	}
+
+	try {
+		const redirectUri = env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
+		const { userId, accessToken, refreshToken, googleEmail } = await exchangeOAuthCode(code, state, env, redirectUri);
+		const masterKey = env.DRIVE_ENCRYPTION_KEY || env.JWT_SECRET;
+		const encryptedRefresh = await encryptToken(refreshToken, masterKey);
+
+		let rootId = null;
+		try {
+			const folders = await initUserDriveFolders(accessToken, userId);
+			rootId = folders.rootId;
+		} catch (folderErr) {
+			console.warn('Folder initialization notice:', folderErr.message);
+		}
+
+		const now = Date.now();
+		await env.DB.prepare(`
+			UPDATE admin_users
+			SET storage_provider = 'google_drive',
+				drive_status = 'connected',
+				drive_refresh_token_encrypted = ?,
+				drive_root_folder_id = ?,
+				drive_email = ?,
+				drive_connected_at = ?,
+				drive_error_message = NULL,
+				updated_at = ?
+			WHERE id = ?
+		`).bind(encryptedRefresh, rootId, googleEmail, now, now, userId).run();
+
+		if (env.LIMITER) {
+			await env.LIMITER.delete(`drive_access_token:${userId}`);
+		}
+
+		return new Response(
+			`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:40px;text-align:center;background:#f9fafb;">
+				<h2 style="color:#10b981;">Google Drive Connected Successfully!</h2>
+				<p>Connected account: <strong>${escapeHtml(googleEmail || '')}</strong></p>
+				<p>This window will close automatically...</p>
+				<script>
+					if (window.opener) {
+						window.opener.postMessage({ type: 'GOOGLE_DRIVE_CONNECTED', email: '${escapeHtml(googleEmail || '')}' }, '*');
+						setTimeout(() => window.close(), 1000);
+					} else {
+						window.location.href = '/builder.html?drive_connected=true';
+					}
+				</script>
+			</body></html>`,
+			{ headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+		);
+	} catch (e) {
+		console.error('handleGoogleOAuthCallback error:', e);
+		return new Response(
+			`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:30px;text-align:center;">
+				<h2 style="color:#dc2626;">Google Drive Connection Failed</h2>
+				<p>${escapeHtml(e.message)}</p>
+				<script>if(window.opener){window.opener.postMessage({type:'GOOGLE_DRIVE_ERROR',error:'${escapeHtml(e.message)}'},'*');}</script>
+			</body></html>`,
+			{ status: 500, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+		);
+	}
+}
+
+async function handleGoogleDisconnect(user, env, secureRes) {
+	try {
+		const now = Date.now();
+		await env.DB.prepare(`
+			UPDATE admin_users
+			SET storage_provider = 'none',
+				drive_status = 'not_connected',
+				drive_refresh_token_encrypted = NULL,
+				drive_root_folder_id = NULL,
+				drive_email = NULL,
+				drive_connected_at = NULL,
+				drive_error_message = NULL,
+				updated_at = ?
+			WHERE id = ?
+		`).bind(now, user.id).run();
+
+		if (env.LIMITER) {
+			await env.LIMITER.delete(`drive_access_token:${user.id}`);
+		}
+
+		return secureRes(JSON.stringify({ success: true, message: 'Google Drive disconnected.' }), {
+			headers: { 'Content-Type': 'application/json' },
+		});
+	} catch (e) {
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+}
+
+async function getStorageStatus(user, env, secureRes) {
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			storage_provider: user.storage_provider || 'none',
+			drive_status: user.drive_status || 'not_connected',
+			drive_email: user.drive_email || null,
+			drive_connected_at: user.drive_connected_at || null,
+			drive_error_message: user.drive_error_message || null,
+			cloudinary_allowed: isCloudinaryAllowed(user),
+			role: user.role,
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
+}
+
+async function handleCloudinarySign(user, request, env, secureRes) {
+	// STRICT BACKEND VERIFICATION:
+	// Cloudinary is available ONLY to superadmin OR admin with storage_provider === 'cloudinary'
+	if (!isCloudinaryAllowed(user)) {
+		return secureRes(
+			JSON.stringify({
+				error: 'STORAGE_PROVIDER_NOT_ALLOWED',
+				message: 'Cloudinary storage is not available for this account.',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	const body = await request.json().catch(() => ({}));
+	const timestamp = Math.floor(Date.now() / 1000);
+	const folder = body.folder || 'zeon_forms';
+
+	const paramsToSign = {
+		folder,
+		timestamp,
+		...(body.upload_preset ? { upload_preset: body.upload_preset } : {}),
+	};
+
+	try {
+		const signature = await generateCloudinarySignature(paramsToSign, env.CLOUDINARY_API_SECRET);
+		return secureRes(
+			JSON.stringify({
+				success: true,
+				signature,
+				timestamp,
+				folder,
+				cloudName: env.CLOUDINARY_CLOUD_NAME,
+				apiKey: env.CLOUDINARY_API_KEY,
+			}),
+			{ headers: { 'Content-Type': 'application/json' } },
+		);
+	} catch (e) {
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+}
+
+async function handleCreatorAssetUpload(user, request, env, secureRes) {
+	let formData;
+	try {
+		formData = await request.formData();
+	} catch (_) {
+		return secureRes(JSON.stringify({ error: 'Expected multipart/form-data' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const file = formData.get('file');
+	const formId = formData.get('form_id') || 'general';
+	const assetType = formData.get('asset_type') || 'field_image';
+
+	if (!file || typeof file === 'string') {
+		return secureRes(JSON.stringify({ error: 'No file provided' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const limits = await resolveUserLimits(user.id, user.plan, env);
+	if (file.size > limits.max_file_size_bytes) {
+		return secureRes(JSON.stringify({
+			success: false,
+			code: 'FILE_TOO_LARGE',
+			error: `File size exceeds the plan limit of ${Math.round(limits.max_file_size_bytes / (1024 * 1024))}MB.`,
+		}), { status: 413, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const mimeType = file.type || 'application/octet-stream';
+	const filename = file.name || 'upload';
+	const fileBytes = await file.arrayBuffer();
+
+	// 1. Cloudinary permitted?
+	if (isCloudinaryAllowed(user)) {
+		try {
+			const cRes = await uploadToCloudinary(fileBytes, filename, mimeType, `zeon_forms/${user.username || 'admin'}`, env);
+			const assetId = crypto.randomUUID();
+			const now = Date.now();
+
+			await env.DB.prepare(`
+				INSERT INTO form_assets (
+					id, form_id, owner_user_id, storage_provider, cloudinary_public_id, cloudinary_url,
+					filename, mime_type, size_bytes, asset_type, created_at
+				) VALUES (?, ?, ?, 'cloudinary', ?, ?, ?, ?, ?, ?, ?)
+			`).bind(assetId, formId, user.id, cRes.public_id, cRes.secure_url, filename, mimeType, file.size, assetType, now).run();
+
+			return secureRes(JSON.stringify({
+				success: true,
+				assetId,
+				url: `/api/assets/${assetId}`,
+				secure_url: cRes.secure_url,
+			}), { headers: { 'Content-Type': 'application/json' } });
+		} catch (err) {
+			console.error('Cloudinary creator upload error:', err);
+			return secureRes(JSON.stringify({ error: 'Cloudinary upload failed: ' + err.message }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	// 2. Google Drive connected?
+	if (user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
+		try {
+			const accessToken = await getValidDriveAccessToken(user, env);
+			const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, formId);
+			const driveRes = await uploadFileToDrive(accessToken, assetsFolderId, filename, mimeType, fileBytes);
+
+			const assetId = crypto.randomUUID();
+			const now = Date.now();
+
+			await env.DB.prepare(`
+				INSERT INTO form_assets (
+					id, form_id, owner_user_id, storage_provider, drive_file_id,
+					filename, mime_type, size_bytes, asset_type, created_at
+				) VALUES (?, ?, ?, 'google_drive', ?, ?, ?, ?, ?, ?)
+			`).bind(assetId, formId, user.id, driveRes.id, filename, mimeType, file.size, assetType, now).run();
+
+			return secureRes(JSON.stringify({
+				success: true,
+				assetId,
+				storageProvider: 'google_drive',
+				url: `/api/assets/${assetId}`,
+			}), { headers: { 'Content-Type': 'application/json' } });
+		} catch (err) {
+			console.error('Google Drive creator upload error:', err);
+			const isExpired = err.code === 'DRIVE_PERMISSION_EXPIRED' || err.code === 'DRIVE_RECONNECT_REQUIRED' || err.message?.includes('invalid_grant') || err.message?.includes('expired or revoked');
+			return secureRes(JSON.stringify({
+				error: isExpired ? 'DRIVE_RECONNECT_REQUIRED' : 'STORAGE_ERROR',
+				message: err.message,
+			}), { status: isExpired ? 400 : 502, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	// 3. Not connected
+	return secureRes(
+		JSON.stringify({
+			error: 'DRIVE_NOT_CONNECTED',
+			message: 'Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.',
+		}),
+		{ status: 400, headers: { 'Content-Type': 'application/json' } },
+	);
+}
+
+async function handlePublicFormUpload(slug, request, env, secureRes) {
+	const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+	const isAllowed = await checkKvRateLimit(env.LIMITER, `upload:${ip}:${slug}`, 20, 60);
+	if (!isAllowed) {
+		return secureRes(JSON.stringify({ success: false, code: 'RATE_LIMIT_EXCEEDED', message: 'Too Many Requests' }), {
+			status: 429,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const form = await env.DB.prepare('SELECT id, status, created_by FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
+	if (!form) {
+		return secureRes(JSON.stringify({ error: 'Form not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+	}
+	if (form.status !== 'open') {
+		return secureRes(JSON.stringify({ error: 'Form is closed' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	let ownerUser = null;
+	let ownerPlan = 'free';
+	if (form.created_by && form.created_by !== 'superadmin') {
+		ownerUser = await env.DB.prepare(`
+			SELECT id, username, role, plan, storage_provider, drive_status, drive_refresh_token_encrypted, drive_root_folder_id
+			FROM admin_users WHERE username = ? OR id = ?
+		`).bind(form.created_by, form.created_by).first();
+		if (ownerUser) ownerPlan = ownerUser.plan || 'free';
+	} else if (form.created_by === 'superadmin') {
+		ownerPlan = 'admin';
+		ownerUser = { id: 'superadmin', username: 'superadmin', role: 'superadmin', plan: 'admin', storage_provider: 'cloudinary' };
+	}
+
+	const ownerLimits = await resolveUserLimits(ownerUser?.id, ownerPlan, env);
+
+	let formData;
+	try {
+		formData = await request.formData();
+	} catch (_) {
+		return secureRes(JSON.stringify({ error: 'Expected multipart/form-data' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const file = formData.get('file');
+	if (!file || typeof file === 'string') {
+		return secureRes(JSON.stringify({ error: 'No file provided' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	if (file.size > ownerLimits.max_file_size_bytes) {
+		return secureRes(JSON.stringify({
+			error: `File size exceeds the limit of ${Math.round(ownerLimits.max_file_size_bytes / (1024 * 1024))}MB.`,
+		}), { status: 413, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const mimeType = file.type || 'application/octet-stream';
+	const filename = file.name || 'attachment';
+
+	const blockedMimes = ['application/x-msdownload', 'application/x-sh', 'application/x-php', 'text/javascript', 'application/javascript'];
+	if (blockedMimes.includes(mimeType.toLowerCase()) || filename.match(/\.(exe|bat|cmd|sh|php|cgi|pl|js|vbs)$/i)) {
+		return secureRes(JSON.stringify({ error: 'Executable file types are not permitted.' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const fileBytes = await file.arrayBuffer();
+	const assetId = crypto.randomUUID();
 	const now = Date.now();
 
-	const form = await env.DB.prepare('SELECT id, status, design, config FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
+	// Owner uses Cloudinary
+	if (ownerUser && (ownerUser.role === 'superadmin' || (ownerUser.role === 'admin' && ownerUser.storage_provider === 'cloudinary'))) {
+		try {
+			const cRes = await uploadToCloudinary(fileBytes, filename, mimeType, `zeon_forms/responses/${form.id}`, env);
+			await env.DB.prepare(`
+				INSERT INTO form_assets (
+					id, form_id, owner_user_id, storage_provider, cloudinary_public_id, cloudinary_url,
+					filename, mime_type, size_bytes, asset_type, created_at
+				) VALUES (?, ?, ?, 'cloudinary', ?, ?, ?, ?, ?, 'response_attachment', ?)
+			`).bind(assetId, form.id, ownerUser.id, cRes.public_id, cRes.secure_url, filename, mimeType, file.size, now).run();
+
+			return secureRes(JSON.stringify({
+				success: true,
+				assetId,
+				url: `/api/assets/${assetId}`,
+				filename,
+			}), { headers: { 'Content-Type': 'application/json' } });
+		} catch (err) {
+			console.error('Public upload to Cloudinary failed:', err);
+			return secureRes(JSON.stringify({
+				error: 'STORAGE_UNAVAILABLE',
+				message: 'The form storage is currently unavailable. Please try again later.',
+			}), { status: 503, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	// Owner uses Google Drive
+	if (ownerUser && ownerUser.storage_provider === 'google_drive' && ownerUser.drive_refresh_token_encrypted) {
+		try {
+			const accessToken = await getValidDriveAccessToken(ownerUser, env);
+			const { attachmentsFolderId } = await ensureFormDriveFolders(accessToken, ownerUser, form.id);
+			const driveRes = await uploadFileToDrive(accessToken, attachmentsFolderId, filename, mimeType, fileBytes);
+
+			await env.DB.prepare(`
+				INSERT INTO form_assets (
+					id, form_id, owner_user_id, storage_provider, drive_file_id,
+					filename, mime_type, size_bytes, asset_type, created_at
+				) VALUES (?, ?, ?, 'google_drive', ?, ?, ?, ?, 'response_attachment', ?)
+			`).bind(assetId, form.id, ownerUser.id, driveRes.id, filename, mimeType, file.size, now).run();
+
+			return secureRes(JSON.stringify({
+				success: true,
+				assetId,
+				storageProvider: 'google_drive',
+				url: `/api/assets/${assetId}`,
+				filename,
+			}), { headers: { 'Content-Type': 'application/json' } });
+		} catch (err) {
+			console.error('Public upload to Google Drive failed:', err);
+			return secureRes(JSON.stringify({
+				error: 'STORAGE_UNAVAILABLE',
+				message: 'The form owner\'s storage is temporarily unavailable. Please notify the form owner.',
+			}), { status: 503, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	// Form owner has no storage configured
+	return secureRes(JSON.stringify({
+		error: 'STORAGE_UNAVAILABLE',
+		message: 'The form owner has not configured file storage. Uploads are disabled for this form.',
+	}), { status: 503, headers: { 'Content-Type': 'application/json' } });
+}
+
+async function serveAsset(assetId, request, env, secureRes) {
+	const asset = await env.DB.prepare('SELECT * FROM form_assets WHERE id = ?').bind(assetId).first();
+	if (!asset) {
+		return secureRes(JSON.stringify({ error: 'Asset not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const form = await env.DB.prepare('SELECT id, status, created_by FROM forms WHERE id = ?').bind(asset.form_id).first();
+
+	const isAttachment = asset.asset_type === 'response_attachment';
+	const isFormOpen = form && form.status === 'open';
+
+	if (isAttachment || !isFormOpen) {
+		const user = await isAuthenticated(request, env);
+		if (!user) {
+			return secureRes(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+		}
+		const isOwner = isSuperAdmin(user) || (form && form.created_by === user.username) || asset.owner_user_id === user.id;
+		if (!isOwner) {
+			return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	const safeMimes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+	const isSafeInline = safeMimes.includes((asset.mime_type || '').toLowerCase());
+	const disposition = isSafeInline ? 'inline' : `attachment; filename="${encodeURIComponent(asset.filename || 'download')}"`;
+
+	// 1. Cloudinary Asset
+	if (asset.storage_provider === 'cloudinary' || asset.storage_provider === 'legacy_cloudinary') {
+		if (asset.cloudinary_url) {
+			return Response.redirect(asset.cloudinary_url, 302);
+		}
+	}
+
+	// 2. Google Drive Asset
+	if (asset.storage_provider === 'google_drive' && asset.drive_file_id) {
+		let ownerUser = null;
+		if (asset.owner_user_id) {
+			ownerUser = await env.DB.prepare(`
+				SELECT id, username, role, storage_provider, drive_status, drive_refresh_token_encrypted, drive_root_folder_id
+				FROM admin_users WHERE id = ?
+			`).bind(asset.owner_user_id).first();
+		}
+
+		if (!ownerUser && form && form.created_by) {
+			ownerUser = await env.DB.prepare(`
+				SELECT id, username, role, storage_provider, drive_status, drive_refresh_token_encrypted, drive_root_folder_id
+				FROM admin_users WHERE username = ?
+			`).bind(form.created_by).first();
+		}
+
+		if (!ownerUser || !ownerUser.drive_refresh_token_encrypted) {
+			return secureRes(JSON.stringify({ error: 'Asset storage unavailable' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+		}
+
+		try {
+			const accessToken = await getValidDriveAccessToken(ownerUser, env);
+			const driveFile = await fetchFileFromDrive(accessToken, asset.drive_file_id);
+
+			const headers = new Headers();
+			headers.set('Content-Type', asset.mime_type || 'application/octet-stream');
+			headers.set('Content-Disposition', disposition);
+			headers.set('X-Content-Type-Options', 'nosniff');
+			headers.set('Cache-Control', isSafeInline ? 'public, max-age=3600' : 'private, max-age=300');
+
+			return new Response(driveFile.stream, { status: 200, headers });
+		} catch (err) {
+			console.error('serveAsset Google Drive stream error:', err);
+			return secureRes(JSON.stringify({ error: 'Failed to retrieve asset from storage' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+		}
+	}
+
+	return secureRes(JSON.stringify({ error: 'Asset storage not configured' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+}
+
+async function handleMigrateLegacyAssets(user, request, env, secureRes) {
+	if (user.storage_provider !== 'google_drive' || !user.drive_refresh_token_encrypted) {
+		return secureRes(JSON.stringify({ error: 'Connect Google Drive first before migrating legacy assets.' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+	}
+
+	const accessToken = await getValidDriveAccessToken(user, env);
+	const forms = await env.DB.prepare('SELECT id, design, config FROM forms WHERE created_by = ?').bind(user.username).all();
+
+	let migratedCount = 0;
+
+	for (const f of (forms.results || [])) {
+		let design = {};
+		let config = [];
+		let changed = false;
+
+		try { design = JSON.parse(f.design || '{}'); } catch (_) {}
+		try { config = JSON.parse(f.config || '[]'); } catch (_) {}
+
+		const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, f.id);
+
+		async function migrateUrl(url, assetType) {
+			if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) return url;
+			try {
+				const imgRes = await fetch(url);
+				if (!imgRes.ok) return url;
+				const bytes = await imgRes.arrayBuffer();
+				const mime = imgRes.headers.get('content-type') || 'image/png';
+				const filename = `legacy_${assetType}_${crypto.randomUUID().slice(0, 8)}.png`;
+
+				const driveRes = await uploadFileToDrive(accessToken, assetsFolderId, filename, mime, bytes);
+				const assetId = crypto.randomUUID();
+				const now = Date.now();
+
+				await env.DB.prepare(`
+					INSERT INTO form_assets (
+						id, form_id, owner_user_id, storage_provider, drive_file_id,
+						cloudinary_url, filename, mime_type, size_bytes, asset_type, created_at
+					) VALUES (?, ?, ?, 'google_drive', ?, ?, ?, ?, ?, ?, ?)
+				`).bind(assetId, f.id, user.id, driveRes.id, url, filename, mime, bytes.byteLength, assetType, now).run();
+
+				migratedCount++;
+				changed = true;
+				return `/api/assets/${assetId}`;
+			} catch (e) {
+				console.warn('Migration failed for asset:', url, e.message);
+				return url;
+			}
+		}
+
+		if (design.banner) design.banner = await migrateUrl(design.banner, 'banner');
+		if (design.logoLight) design.logoLight = await migrateUrl(design.logoLight, 'logo');
+		if (design.logoDark) design.logoDark = await migrateUrl(design.logoDark, 'logo');
+
+		for (const field of config) {
+			if (field.mediaUrl) field.mediaUrl = await migrateUrl(field.mediaUrl, 'field_image');
+		}
+
+		if (changed) {
+			await env.DB.prepare('UPDATE forms SET design = ?, config = ?, updated_at = ? WHERE id = ?')
+				.bind(JSON.stringify(design), JSON.stringify(config), Date.now(), f.id)
+				.run();
+		}
+	}
+
+	return secureRes(JSON.stringify({ success: true, migrated_count: migratedCount }), { headers: { 'Content-Type': 'application/json' } });
+}
+
+// ==========================================
+// SUBMISSIONS & RESPONSE LIMITS
+// ==========================================
+
+async function submitResponse(slug, request, env, secureRes) {
+	const now = Date.now();
+
+	// 1. Idempotency Check (Header)
+	const headerIdempotencyKey =
+		request.headers.get('Idempotency-Key') ||
+		request.headers.get('X-Idempotency-Key') ||
+		null;
+
+	if (headerIdempotencyKey) {
+		const cached = await env.DB.prepare(
+			'SELECT response_data FROM submission_idempotency WHERE idempotency_key = ?'
+		).bind(headerIdempotencyKey).first();
+
+		if (cached && cached.response_data) {
+			return secureRes(cached.response_data, {
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+	}
+
+	const form = await env.DB.prepare('SELECT id, status, design, config, created_by FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
 
 	if (!form) {
 		return secureRes(JSON.stringify({ error: 'Form not found' }), {
@@ -660,9 +2875,66 @@ async function submitResponse(slug, request, env, secureRes) {
 		});
 	}
 
-	// 2. Validate Data against Form Schema
+	// Resolve form owner's tier limits & storage provider
+	let ownerPlan = 'free';
+	let ownerId = null;
+	let ownerUser = null;
+	if (form.created_by && form.created_by !== 'superadmin') {
+		ownerUser = await env.DB.prepare(`
+			SELECT id, username, role, plan, storage_provider, drive_status, drive_refresh_token_encrypted, drive_root_folder_id
+			FROM admin_users WHERE username = ? OR id = ?
+		`).bind(form.created_by, form.created_by).first();
+		if (ownerUser) {
+			ownerPlan = ownerUser.plan || 'free';
+			ownerId = ownerUser.id;
+		}
+	} else if (form.created_by === 'superadmin') {
+		ownerPlan = 'admin';
+		ownerUser = { id: 'superadmin', username: 'superadmin', role: 'superadmin', plan: 'admin', storage_provider: 'cloudinary' };
+	}
+	const ownerLimits = await resolveUserLimits(ownerId, ownerPlan, env);
+
+	// Validate JSON body with owner limits max size
+	const body = await parseAndValidate(request, null, ownerLimits.max_response_json_bytes);
+
+	// 1b. Idempotency Check (Body)
+	const effectiveIdempotencyKey = headerIdempotencyKey || body._idempotency_key || null;
+	if (body._idempotency_key !== undefined) delete body._idempotency_key;
+
+	if (effectiveIdempotencyKey && !headerIdempotencyKey) {
+		const cached = await env.DB.prepare(
+			'SELECT response_data FROM submission_idempotency WHERE idempotency_key = ?'
+		).bind(effectiveIdempotencyKey).first();
+
+		if (cached && cached.response_data) {
+			return secureRes(cached.response_data, {
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+	}
+
+	// Form Owner Google Drive validation: If owner requires Drive, ensure it's healthy
+	const isDriveOwner = ownerUser && ownerUser.storage_provider === 'google_drive';
+	if (isDriveOwner && (!ownerUser.drive_refresh_token_encrypted || ownerUser.drive_status === 'permission_expired')) {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'STORAGE_UNAVAILABLE',
+				error: 'The form owner\'s storage is temporarily unavailable. Please notify the form owner to reconnect Google Drive.',
+				message: 'The form owner\'s storage is temporarily unavailable. Please notify the form owner to reconnect Google Drive.',
+			}),
+			{ status: 503, headers: { 'Content-Type': 'application/json' } }
+		);
+	}
+
+	// Clean out internal browser identifiers from response data
+	const browserIdFromBody = body._browser_identifier || body.browser_identifier;
+	if (body._browser_identifier !== undefined) delete body._browser_identifier;
+	if (body.browser_identifier !== undefined) delete body.browser_identifier;
+
+	// Validate Form Fields dynamic schema
 	try {
-		const config = JSON.parse(form.config);
+		const config = JSON.parse(form.config || '[]');
 		const dynamicSchema = createSubmissionSchema(config);
 		await validate(dynamicSchema, body);
 	} catch (err) {
@@ -672,9 +2944,9 @@ async function submitResponse(slug, request, env, secureRes) {
 		});
 	}
 
-	const design = JSON.parse(form.design);
+	const design = JSON.parse(form.design || '{}');
 
-	// Strict Closing Date Enforcement
+	// Closing Date Check
 	if (design.closingDate) {
 		const closingTime = new Date(design.closingDate).getTime();
 		if (now > closingTime) {
@@ -685,52 +2957,253 @@ async function submitResponse(slug, request, env, secureRes) {
 		}
 	}
 
-	// Strict Single Response Enforcement (KV + IP + Fingerprint)
-	if (design.allowMultipleResponses === false && env.LIMITER) {
-		const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-		const fingerprint = request.headers.get('X-Device-Fingerprint');
-
-		const hasSubmittedIP = await env.LIMITER.get(`submitted:${slug}:${ip}`);
-		let hasSubmittedFP = false;
-		if (fingerprint) {
-			hasSubmittedFP = await env.LIMITER.get(`submitted:${slug}:fp:${fingerprint}`);
-		}
-
-		if (hasSubmittedIP || hasSubmittedFP) {
-			return secureRes(JSON.stringify({ error: 'You have already submitted this form.' }), {
-				status: 403,
-				headers: { 'Content-Type': 'application/json' },
-			});
-		}
-	}
-
-	if (design.responseLimit && parseInt(design.responseLimit) > 0) {
+	// Form author custom response limit
+	if (design.responseLimit && parseInt(design.responseLimit, 10) > 0) {
 		const countRow = await env.DB.prepare('SELECT COUNT(*) as count FROM responses WHERE form_slug = ?').bind(slug).first();
+		if ((countRow?.count || 0) >= parseInt(design.responseLimit, 10)) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'FORM_LIMIT_REACHED',
+					error: 'Response limit reached',
+					message: 'This form has reached its response limit and is no longer accepting responses.',
+					limit: parseInt(design.responseLimit, 10),
+					usage: countRow?.count || 0,
+					resource: 'responses',
+				}),
+				{
+					status: 403,
+					headers: { 'Content-Type': 'application/json' },
+				},
+			);
+		}
+	}
 
-		if ((countRow.count || 0) >= parseInt(design.responseLimit)) {
-			return secureRes(JSON.stringify({ error: 'Response limit reached' }), {
-				status: 403,
+	// Server-enforced Responses per Form Quota
+	const formRespCountRow = await env.DB.prepare('SELECT COUNT(*) as count FROM responses WHERE form_slug = ?').bind(slug).first();
+	const formRespCount = formRespCountRow?.count || 0;
+	if (formRespCount >= ownerLimits.max_responses_per_form) {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				code: 'PLAN_LIMIT_REACHED',
+				message: `This form has reached its plan limit of ${ownerLimits.max_responses_per_form} responses.`,
+				limit: ownerLimits.max_responses_per_form,
+				usage: formRespCount,
+				resource: 'responses_per_form',
+			}),
+			{ status: 403, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
+
+	// Server-enforced Total Responses per Account Quota
+	if (form.created_by) {
+		const totalRow = await env.DB.prepare(
+			'SELECT COUNT(*) as count FROM responses r JOIN forms f ON r.form_slug = f.slug WHERE f.created_by = ?',
+		)
+			.bind(form.created_by)
+			.first();
+		const totalRespCount = totalRow?.count || 0;
+		if (totalRespCount >= ownerLimits.max_total_responses) {
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'PLAN_LIMIT_REACHED',
+					message: `The form creator has reached their plan limit of ${ownerLimits.max_total_responses} total responses.`,
+					limit: ownerLimits.max_total_responses,
+					usage: totalRespCount,
+					resource: 'total_responses',
+				}),
+				{ status: 403, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
+
+	// Offload response payload to Form Owner's Google Drive if enabled
+	let driveFileId = null;
+	let contentHash = null;
+
+	if (isDriveOwner) {
+		try {
+			const accessToken = await getValidDriveAccessToken(ownerUser, env);
+			const contentStr = JSON.stringify(body);
+			const enc = new TextEncoder();
+			const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(contentStr));
+			contentHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+			driveFileId = await saveResponsePayloadToDrive(accessToken, ownerUser, form.id, now, body);
+		} catch (driveErr) {
+			console.error('[DRIVE_SUBMISSION_ERROR]', driveErr.code || driveErr.message);
+			return secureRes(
+				JSON.stringify({
+					success: false,
+					code: 'STORAGE_UNAVAILABLE',
+					error: 'The form owner\'s storage is temporarily unavailable. Please notify the form owner.',
+					message: 'The form owner\'s storage is temporarily unavailable. Please notify the form owner.',
+				}),
+				{ status: 503, headers: { 'Content-Type': 'application/json' } },
+			);
+		}
+	}
+
+	// Multiple-Response Protection Enforcement
+	const isMultipleAllowed = design.allowMultipleResponses !== false;
+
+	if (!isMultipleAllowed) {
+		// Strict Single Response Enforcement (KV + IP + Fingerprint)
+		if (env.LIMITER) {
+			const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+			const fingerprint = request.headers.get('X-Device-Fingerprint');
+
+			const hasSubmittedIP = await env.LIMITER.get(`submitted:${slug}:${ip}`);
+			let hasSubmittedFP = false;
+			if (fingerprint) {
+				hasSubmittedFP = await env.LIMITER.get(`submitted:${slug}:fp:${fingerprint}`);
+			}
+
+			if (hasSubmittedIP || hasSubmittedFP) {
+				return secureRes(JSON.stringify({ error: 'You have already submitted this form.' }), {
+					status: 403,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
+		}
+
+		const protectionMode = design.multipleResponseProtection || 'standard';
+		if (protectionMode === 'strong') {
+			return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and is not currently accepting submissions.' }), {
+				status: 400,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+
+		let identifier = '';
+		if (protectionMode === 'ip') {
+			let rawIp = request.headers.get('cf-connecting-ip');
+			if (!rawIp) {
+				rawIp = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+			}
+			if (!rawIp) {
+				return secureRes(JSON.stringify({ error: 'Client IP could not be determined.' }), {
+					status: 400,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
+			identifier = normalizeIp(rawIp);
+		} else {
+			const rawBid = request.headers.get('X-Browser-Identifier') || request.headers.get('X-Device-Fingerprint') || browserIdFromBody || '';
+			identifier = (typeof rawBid === 'string' ? rawBid : '').trim();
+			if (!identifier) {
+				return secureRes(JSON.stringify({ error: 'Browser identifier is required for standard protection.' }), {
+					status: 400,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
+		}
+
+		const secret = env.RESPONSE_IDENTITY_SECRET || env.JWT_SECRET || 'zeon_default_response_identity_secret_key';
+		const identityHash = await computeIdentityHash(secret, form.id, protectionMode, identifier);
+
+		const existingIdentity = await env.DB.prepare(
+			'SELECT id FROM response_identities WHERE form_id = ? AND protection_mode = ? AND identity_hash = ?',
+		)
+			.bind(form.id, protectionMode, identityHash)
+			.first();
+
+		if (existingIdentity) {
+			return secureRes(
+				JSON.stringify({
+					error: 'ALREADY_SUBMITTED',
+					message: 'A response has already been submitted using this browser or network.',
+				}),
+				{
+					status: 409,
+					headers: { 'Content-Type': 'application/json' },
+				},
+			);
+		}
+
+		// Atomic insert of response and identity
+		const statements = [
+			env.DB.prepare(`
+				INSERT INTO responses (
+					form_slug, form_id, data, submitted_at, storage_provider, drive_file_id, content_hash
+				) VALUES (?, ?, ?, ?, ?, ?, ?)
+			`).bind(slug, form.id, JSON.stringify(body), now, isDriveOwner ? 'google_drive' : 'd1', driveFileId, contentHash),
+
+			env.DB.prepare(`
+				INSERT INTO response_identities (
+					form_id, response_id, protection_mode, identity_hash, created_at
+				) VALUES (?, last_insert_rowid(), ?, ?, ?)
+			`).bind(form.id, protectionMode, identityHash, now),
+		];
+
+		try {
+			await env.DB.batch(statements);
+		} catch (dbErr) {
+			const errMsg = dbErr?.message || String(dbErr);
+			const isUniqueViolation = errMsg.includes('UNIQUE constraint failed') || errMsg.includes('SQLITE_CONSTRAINT_UNIQUE');
+			const isIdentityConstraint = errMsg.includes('response_identities') || errMsg.includes('identity_hash');
+
+			if (isUniqueViolation && isIdentityConstraint) {
+				return secureRes(
+					JSON.stringify({
+						error: 'ALREADY_SUBMITTED',
+						message: 'A response has already been submitted using this browser or network.',
+					}),
+					{
+						status: 409,
+						headers: { 'Content-Type': 'application/json' },
+					},
+				);
+			}
+
+			console.error('[SUBMISSION_DB_ERROR]', { errorName: dbErr?.name, message: errMsg });
+			return secureRes(JSON.stringify({ error: 'Internal server error' }), {
+				status: 500,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+
+		if (env.LIMITER) {
+			const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+			const fingerprint = request.headers.get('X-Device-Fingerprint');
+			await env.LIMITER.put(`submitted:${slug}:${ip}`, 'true', { expirationTtl: 2592000 });
+			if (fingerprint) {
+				await env.LIMITER.put(`submitted:${slug}:fp:${fingerprint}`, 'true', { expirationTtl: 2592000 });
+			}
+		}
+	} else {
+		// Multiple responses allowed: Insert response directly
+		try {
+			await env.DB.prepare(`
+				INSERT INTO responses (
+					form_slug, form_id, data, submitted_at, storage_provider, drive_file_id, content_hash
+				) VALUES (?, ?, ?, ?, ?, ?, ?)
+			`).bind(slug, form.id, JSON.stringify(body), now, isDriveOwner ? 'google_drive' : 'd1', driveFileId, contentHash).run();
+		} catch (dbErr) {
+			console.error('[SUBMISSION_DB_ERROR]', dbErr);
+			return secureRes(JSON.stringify({ error: 'Internal server error' }), {
+				status: 500,
 				headers: { 'Content-Type': 'application/json' },
 			});
 		}
 	}
 
-	await env.DB.prepare('INSERT INTO responses (form_slug, form_id, data, submitted_at) VALUES (?, ?, ?, ?)')
-		.bind(slug, form.id, JSON.stringify(body), now)
-		.run();
+	const responseJson = JSON.stringify({ status: 'success' });
 
-	// Record submission in KV if multiple disallowed
-	if (design.allowMultipleResponses === false && env.LIMITER) {
-		const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-		const fingerprint = request.headers.get('X-Device-Fingerprint');
-
-		await env.LIMITER.put(`submitted:${slug}:${ip}`, 'true', { expirationTtl: 2592000 });
-		if (fingerprint) {
-			await env.LIMITER.put(`submitted:${slug}:fp:${fingerprint}`, 'true', { expirationTtl: 2592000 });
+	// Store Idempotency Record
+	if (effectiveIdempotencyKey) {
+		try {
+			await env.DB.prepare(
+				'INSERT OR REPLACE INTO submission_idempotency (idempotency_key, form_id, response_data, created_at) VALUES (?, ?, ?, ?)'
+			).bind(effectiveIdempotencyKey, form.id, responseJson, now).run();
+		} catch (idemErr) {
+			console.warn('Failed to cache idempotency key:', idemErr.message);
 		}
 	}
 
-	return secureRes(JSON.stringify({ status: 'success' }), {
+	return secureRes(responseJson, {
 		headers: { 'Content-Type': 'application/json' },
 	});
 }
@@ -739,8 +3212,34 @@ async function getResponses(slug, env, secureRes, user) {
 	if (!(await isFormOwner(slug, env, user))) {
 		return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
 	}
+
 	const { results } = await env.DB.prepare('SELECT * FROM responses WHERE form_slug = ? ORDER BY submitted_at DESC').bind(slug).all();
-	const out = results.map((r) => ({ ...r, data: JSON.parse(r.data) }));
+
+	// If owner has Drive storage, get access token to fetch Drive payloads if offloaded
+	let accessToken = null;
+	if (user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
+		try {
+			accessToken = await getValidDriveAccessToken(user, env);
+		} catch (_) {}
+	}
+
+	const out = [];
+	for (const r of (results || [])) {
+		let responseData = {};
+		if (r.drive_file_id && accessToken) {
+			try {
+				const driveFile = await fetchFileFromDrive(accessToken, r.drive_file_id);
+				const driveJson = JSON.parse(await driveFile.text());
+				responseData = driveJson.data || {};
+			} catch (_) {
+				responseData = JSON.parse(r.data || '{}');
+			}
+		} else {
+			responseData = JSON.parse(r.data || '{}');
+		}
+		out.push({ ...r, data: responseData });
+	}
+
 	return secureRes(JSON.stringify(out), { headers: { 'Content-Type': 'application/json' } });
 }
 
@@ -750,6 +3249,31 @@ async function clearResponses(slug, env, secureRes, user) {
 	}
 	await env.DB.prepare('DELETE FROM responses WHERE form_slug = ?').bind(slug).run();
 	return secureRes(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } });
+}
+
+async function bulkDeleteResponses(slug, ids, env, secureRes, user) {
+	if (!(await isFormOwner(slug, env, user))) {
+		return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+	}
+	const validIds = ids.map((id) => parseInt(id, 10)).filter((id) => !isNaN(id) && id > 0);
+	if (validIds.length === 0) {
+		return secureRes(JSON.stringify({ error: 'No valid response IDs provided' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const statements = [];
+	for (const id of validIds) {
+		statements.push(env.DB.prepare('DELETE FROM responses WHERE id = ? AND form_slug = ?').bind(id, slug));
+		statements.push(env.DB.prepare('DELETE FROM response_identities WHERE response_id = ?').bind(id));
+	}
+
+	if (statements.length > 0) {
+		await env.DB.batch(statements);
+	}
+
+	return secureRes(JSON.stringify({ success: true, count: validIds.length }), { headers: { 'Content-Type': 'application/json' } });
 }
 
 async function deleteResponse(id, env, secureRes, user) {
@@ -765,7 +3289,6 @@ async function updateResponseData(id, requestData, env, secureRes, user) {
 		return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
 	}
 	if (!requestData || !requestData.data) {
-		// Check structure assuming { data: ... } wrapper
 		return secureRes(JSON.stringify({ error: 'Invalid data format' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
 	}
 	await env.DB.prepare('UPDATE responses SET data = ? WHERE id = ?').bind(JSON.stringify(requestData.data), id).run();
@@ -773,13 +3296,8 @@ async function updateResponseData(id, requestData, env, secureRes, user) {
 }
 
 async function getFormStats(id, env, secureRes) {
-	// Note: The previous implementation used URL param 'id', but here we often use slug.
-	// The previous implementation had: if (url.pathname === "/api/form-stats" ... const id = url.searchParams.get("id");
-	// And executed SELECT ... WHERE form_slug = ?
-	// This implies 'id' param actually held the slug. Safe to assume slug.
 	const countRow = await env.DB.prepare('SELECT COUNT(*) as count FROM responses WHERE form_slug = ?').bind(id).first();
-
-	return secureRes(JSON.stringify({ count: countRow.count || 0 }), {
+	return secureRes(JSON.stringify({ count: countRow?.count || 0 }), {
 		headers: { 'Content-Type': 'application/json' },
 	});
 }

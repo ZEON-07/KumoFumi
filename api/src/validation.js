@@ -10,7 +10,9 @@ export const formFieldSchema = z.object({
         "description", "image", "success_link", "scale", "section_break"
     ]),
     label: z.string().optional(),
+    description: z.string().optional(),
     required: z.boolean().optional(),
+    goToSection: z.boolean().optional(),
     placeholder: z.string().optional(),
     options: z.array(
         z.string().or(
@@ -33,14 +35,15 @@ export const formFieldSchema = z.object({
         max: z.number().optional(),
         pattern: z.string().optional(),
     }).optional(),
-});
+}).passthrough();
 
 export const formDesignSchema = z.object({
     themeColor: z.string().optional(),
-    banner: z.string().url().nullable().or(z.literal("")).optional().transform(val => val || null),
-    logoLight: z.string().url().nullable().or(z.literal("")).optional().transform(val => val || null),
-    logoDark: z.string().url().nullable().or(z.literal("")).optional().transform(val => val || null),
+    banner: z.string().nullable().or(z.literal("")).optional().transform(val => val || null),
+    logoLight: z.string().nullable().or(z.literal("")).optional().transform(val => val || null),
+    logoDark: z.string().nullable().or(z.literal("")).optional().transform(val => val || null),
     allowMultipleResponses: z.boolean().optional(),
+    multipleResponseProtection: z.enum(["standard", "ip", "strong"]).optional(),
     webTitle: z.string().optional(),
     cloudinary: z.object({
         cloudName: z.string().optional().or(z.literal("")),
@@ -57,7 +60,10 @@ export const saveFormSchema = z.object({
     description: z.string().optional(),
     fields: z.array(formFieldSchema).default([]),
     design: formDesignSchema.optional(),
+    multipleResponseProtection: z.enum(["standard", "ip", "strong"]).optional(),
     responseLimit: z.preprocess((val) => (val ? parseInt(val, 10) : undefined), z.number().optional()),
+    allowMultipleResponses: z.boolean().optional(),
+    closingDate: z.string().nullable().optional(),
 });
 
 export const updateFormSchema = saveFormSchema.partial(); // Allow partial updates if needed, though usually we PUT full object
@@ -67,6 +73,8 @@ export const updateFormSchema = saveFormSchema.partial(); // Allow partial updat
 // Dynamic schema generator for form submissions
 export function createSubmissionSchema(formConfig) {
     const shape = {};
+
+    const hasSections = (formConfig || []).some((f) => f.type === "section_break");
 
     formConfig.forEach((field) => {
         // Skip display-only fields and section dividers
@@ -98,7 +106,12 @@ export function createSubmissionSchema(formConfig) {
         }
 
         if (field.required) {
-            schema = schema.min(1, { message: `${field.label || field.id} is required` });
+            if (hasSections) {
+                // When form has sections/branching, unvisited sections do not submit values
+                schema = schema.optional().or(z.literal(""));
+            } else {
+                schema = schema.min(1, { message: `${field.label || field.id} is required` });
+            }
         } else {
             schema = schema.optional().or(z.literal(""));
         }
@@ -109,25 +122,107 @@ export function createSubmissionSchema(formConfig) {
     return z.object(shape);
 }
 
-// --- Login Schema ---
-// username is optional: omitting it = Super Admin flow (password-only)
-// providing it = Sub-Admin flow (username + password)
+// --- Authentication Schemas ---
+
+export const signupSchema = z
+    .object({
+        name: z.string().trim().min(2, "Name must be at least 2 characters").max(64, "Name must be 64 characters or fewer"),
+        username: z
+            .string()
+            .trim()
+            .min(3, "Username must be at least 3 characters")
+            .max(32, "Username must be 32 characters or fewer")
+            .regex(/^[a-zA-Z0-9_]+$/, "Username can only contain letters, numbers, and underscores"),
+        email: z.string().trim().email("Please enter a valid email address"),
+        password: z
+            .string()
+            .min(8, "Password must be at least 8 characters")
+            .regex(/[a-zA-Z]/, "Password must contain at least one letter")
+            .regex(/[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/, "Password must contain at least one number or special character"),
+        confirmPassword: z.string().min(1, "Please confirm your password"),
+        terms: z.boolean().refine((val) => val === true, {
+            message: "You must agree to the Terms and Privacy Policy",
+        }),
+    })
+    .refine((data) => data.password === data.confirmPassword, {
+        message: "Passwords do not match",
+        path: ["confirmPassword"],
+    });
+
+// Accepts username or email via 'identifier' or legacy 'username'
 export const loginSchema = z.object({
     password: z.string().min(1, "Password is required"),
+    identifier: z.string().optional(),
     username: z.string().optional(),
 });
 
-// Schema for creating a new sub-admin user
+// Schema for creating a new sub-admin user (Super Admin provision)
 export const createAdminUserSchema = z.object({
+    name: z.string().trim().optional(),
     username: z
         .string()
+        .trim()
         .min(3, "Username must be at least 3 characters")
         .max(32, "Username must be 32 characters or fewer")
         .regex(/^[a-zA-Z0-9_]+$/, "Username can only contain letters, numbers, and underscores"),
+    email: z.string().trim().email().optional(),
     password: z
         .string()
         .min(8, "Password must be at least 8 characters"),
+    role: z.enum(["user", "admin"]).optional().default("admin"),
+    plan: z.enum(["free", "pro", "admin"]).optional().default("admin"),
 });
+
+export const banUserSchema = z.object({
+    reason: z.string().trim().min(3, "A reason for banning the user is required"),
+});
+
+export const deleteUserSchema = z.object({
+    reason: z.string().trim().min(3, "A reason for deleting the user is required"),
+});
+
+export const bulkDeleteUsersSchema = z.object({
+    userIds: z.array(z.union([z.string(), z.number()]).transform(v => String(v).trim()).refine(v => v.length > 0, { message: "User ID cannot be empty" })).min(1, "At least one user ID must be provided"),
+    reason: z.string().trim().min(3, "A reason for deleting the users is required"),
+});
+
+export const updatePlanSchema = z.object({
+    plan: z.enum(["free", "pro", "admin"], {
+        errorMap: () => ({ message: "Plan must be 'free', 'pro', or 'admin'" }),
+    }),
+});
+
+export const updateLimitsSchema = z.object({
+    max_forms: z.number().int().min(1).optional().nullable(),
+    max_pages_per_form: z.number().int().min(1).optional().nullable(),
+    max_fields_per_form: z.number().int().min(1).optional().nullable(),
+    max_responses_per_form: z.number().int().min(1).optional().nullable(),
+    max_total_responses: z.number().int().min(1).optional().nullable(),
+    max_storage_bytes: z.number().int().min(0).optional().nullable(),
+    max_file_size_bytes: z.number().int().min(1).optional().nullable(),
+});
+
+export const updateStorageProviderSchema = z.object({
+    storage_provider: z.enum(["none", "google_drive", "cloudinary"], {
+        errorMap: () => ({ message: "Storage provider must be 'none', 'google_drive', or 'cloudinary'" })
+    })
+});
+
+export const forgotPasswordSchema = z.object({
+    identifier: z.string().trim().min(2, "Please enter your username or email address"),
+});
+
+export const resetPasswordSchema = z.object({
+    token: z.string().trim().min(10, "Invalid reset token"),
+    password: z.string().min(8, "Password must be at least 8 characters").refine(
+        (val) => /[a-zA-Z]/.test(val) && /[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(val),
+        { message: "Password must contain letters and at least one number or symbol" }
+    ),
+    confirmPassword: z.string().optional(),
+}).refine(
+    (data) => !data.confirmPassword || data.password === data.confirmPassword,
+    { message: "Passwords do not match", path: ["confirmPassword"] }
+);
 
 /**
  * Validate data against a Zod schema.

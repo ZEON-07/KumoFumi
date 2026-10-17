@@ -1,37 +1,48 @@
 :root {
   /* --- THEME PACK CONFIGURATION --- */
-  --theme-primary: hsl(354, 70%, 54%);
-  --theme-primary-hover: hsl(354, 70%, 50%);
-  --theme-bg-page: #f0ebf8;
-  /* Soft lavender/grey typical of Google Forms/Material */
+  --theme-primary: #db4437;
+  --theme-primary-hover: #c53727;
+  --theme-primary-rgb: 219, 68, 55;
+  --theme-primary-light: rgba(219, 68, 55, 0.08);
+  --theme-primary-glow: rgba(219, 68, 55, 0.22);
+  
+  --theme-bg-page: #f8fafc;
   --theme-bg-card: #ffffff;
-  --theme-text-main: #202124;
-  --theme-text-secondary: #5f6368;
-  --theme-border: #dadce0;
-  --theme-success: #1e8e3e;
-  --theme-error: #d93025;
+  --theme-bg-card-rgb: 255, 255, 255;
+  --theme-text-main: #0f172a;
+  --theme-text-secondary: #64748b;
+  --theme-text-muted: #94a3b8;
+  --theme-border: #e2e8f0;
+  --theme-input-bg: #f8fafc;
+  --theme-input-border: #cbd5e1;
+  --theme-card-border: rgba(0, 0, 0, 0.06);
+  --theme-success: #10b981;
+  --theme-error: #ef4444;
   --header-image-url: none;
 
   /* --- SYSTEM VARIABLES --- */
   --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  /* Premium Glassmorphism Shadows */
-  --shadow-card: 0 10px 40px -10px rgba(0,0,0,0.08), 0 1px 3px rgba(0,0,0,0.05);
-  --shadow-hover: 0 15px 50px -10px rgba(0,0,0,0.12), 0 2px 5px rgba(0,0,0,0.05);
-  --transition: 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --shadow-card: 0 4px 20px -2px rgba(0, 0, 0, 0.05), 0 2px 6px -1px rgba(0, 0, 0, 0.03);
+  --shadow-hover: 0 12px 32px -4px rgba(0, 0, 0, 0.09), 0 4px 10px -2px rgba(0, 0, 0, 0.04);
+  --transition: 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* --- DARK MODE OVERRIDES --- */
 [data-theme="dark"] {
-  --theme-bg-page: #202124;
-  /* Material Dark Background */
-  --theme-bg-card: #303134;
-  /* Material Dark Card */
-  --theme-text-main: #e8eaed;
-  --theme-text-secondary: #9aa0a6;
-  --theme-border: #3c4043;
-  --theme-input-bg: rgba(255, 255, 255, 0.05);
+  --theme-bg-page: #0b0f19;
+  --theme-bg-card: #131b2e;
+  --theme-bg-card-rgb: 19, 27, 46;
+  --theme-text-main: #f8fafc;
+  --theme-text-secondary: #94a3b8;
+  --theme-text-muted: #64748b;
+  --theme-border: rgba(255, 255, 255, 0.08);
+  --theme-card-border: rgba(255, 255, 255, 0.08);
+  --theme-input-bg: rgba(255, 255, 255, 0.04);
+  --theme-input-border: rgba(255, 255, 255, 0.12);
+  --shadow-card: 0 8px 30px -4px rgba(0, 0, 0, 0.45), 0 2px 6px -1px rgba(0, 0, 0, 0.3);
+  --shadow-hover: 0 16px 40px -4px rgba(0, 0, 0, 0.65), 0 4px 12px -2px rgba(0, 0, 0, 0.4);
 }
 
 * {
@@ -41,42 +52,23 @@
 }
 
 body {
-  font-family: "Outfit", "Inter", Arial, sans-serif;
+  font-family: "Outfit", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background-color: var(--theme-bg-page);
-  /* Animated Mesh Gradient Background */
-  background: radial-gradient(circle at 15% 50%, rgba(var(--theme-primary-rgb, 100, 100, 255), 0.08), transparent 50%),
-              radial-gradient(circle at 85% 30%, rgba(var(--theme-primary-rgb, 100, 100, 255), 0.12), transparent 50%);
-  background-color: var(--theme-bg-page);
-  background-size: 200% 200%;
-  animation: gradientPan 15s ease infinite alternate;
+  background-image: 
+    radial-gradient(circle at 10% 15%, rgba(var(--theme-primary-rgb), 0.06) 0%, transparent 45%),
+    radial-gradient(circle at 90% 85%, rgba(var(--theme-primary-rgb), 0.05) 0%, transparent 45%);
+  background-attachment: fixed;
   color: var(--theme-text-main);
   min-height: 100vh;
-  padding-bottom: 2rem;
-  transition: background-color 0.4s ease, color 0.4s ease;
-  cursor: auto;
-}
-
-@keyframes gradientPan {
-  0% { background-position: 0% 50%; }
-  100% { background-position: 100% 50%; }
+  padding-bottom: 3rem;
+  transition: background-color 0.3s ease, color 0.3s ease;
+  -webkit-font-smoothing: antialiased;
 }
 
 [data-theme="dark"] body {
-  background: radial-gradient(circle at 15% 50%, rgba(255, 255, 255, 0.03), transparent 50%),
-              radial-gradient(circle at 85% 30%, rgba(255, 255, 255, 0.05), transparent 50%);
-  background-color: var(--theme-bg-page);
-}
-
-/* Hover Pointer - Keep it simple or remove if "exactly like Google Forms" is strict. 
-   Keeping for now but softening the "Red Glass" effect might be needed if user wants 1:1. 
-   User said "make it exactly like... but dont make it obvious", so custom cursor might be the "distinct branding". */
-a,
-button,
-.radio-option,
-.checkbox-label,
-.theme-toggle-btn {
-  cursor: pointer;
-  /* Reverted to pointer for cleaner feel unless requested */
+  background-image: 
+    radial-gradient(circle at 10% 15%, rgba(var(--theme-primary-rgb), 0.12) 0%, transparent 50%),
+    radial-gradient(circle at 90% 85%, rgba(var(--theme-primary-rgb), 0.08) 0%, transparent 50%);
 }
 
 .container {
@@ -99,21 +91,24 @@ button,
   background: var(--theme-bg-card);
   border: 1px solid var(--theme-border);
   border-radius: 50%;
-  width: 48px;
-  height: 48px;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-card);
   color: var(--theme-text-main);
-  transition: var(--transition);
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
   cursor: pointer;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
+  backdrop-filter: blur(10px);
 }
 
 .control-btn:hover {
-  background-color: var(--theme-bg-page);
-  transform: rotate(15deg);
+  transform: rotate(20deg) scale(1.06);
+  border-color: var(--theme-primary);
+  color: var(--theme-primary);
+  box-shadow: 0 4px 14px var(--theme-primary-glow);
 }
 
 #settingsToggle {
@@ -224,49 +219,84 @@ button,
   text-decoration: underline;
 }
 
+/* --- HEADER CONTROLS (Theme Toggle) --- */
+.header-controls {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 100;
+  display: flex;
+  gap: 8px;
+}
+
+.control-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--theme-card-border);
+  background: var(--theme-bg-card);
+  color: var(--theme-text-secondary);
+  font-size: 1.1rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+  backdrop-filter: blur(8px);
+}
+
+.control-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  color: var(--theme-primary);
+  border-color: rgba(var(--theme-primary-rgb), 0.3);
+}
+
+.control-btn:active {
+  transform: scale(0.92);
+}
+
+[data-theme="dark"] .control-btn {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+}
+
 /* --- HEADER BANNER & LOGO --- */
 .form-header-card {
-  background: rgba(var(--theme-bg-card-rgb, 255, 255, 255), 0.7);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: var(--theme-bg-card);
   border-radius: var(--radius-lg);
   margin-bottom: 24px;
   box-shadow: var(--shadow-card);
   overflow: hidden;
   position: relative;
-  border: 1px solid rgba(255, 255, 255, 0.4);
+  border: 1px solid var(--theme-card-border);
+  transition: var(--transition);
 }
 
-[data-theme="dark"] .form-header-card {
-  background: rgba(30, 30, 30, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-/* Google Forms Top accent bar */
+/* Top accent bar */
 .form-header-card::before {
   content: "";
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 10px;
-  background-color: var(--theme-primary);
+  height: 8px;
+  background: linear-gradient(90deg, var(--theme-primary), var(--theme-primary-hover));
   z-index: 10;
 }
 
 .header-banner {
-  height: 140px;
+  display: none;
+  width: 100%;
+  height: 160px;
   background-color: transparent;
   background-image: var(--header-image-url);
   background-size: cover;
   background-position: center;
-  display: block;
-  margin-top: 10px;
-  /* Offset for accent bar */
-}
-
-.form-header-card.has-banner {
-  border-top: none;
+  position: relative;
+  margin-top: 8px;
 }
 
 .form-header-card.has-banner .header-banner {
@@ -274,189 +304,312 @@ button,
 }
 
 .header-content {
-  padding: 24px;
+  padding: 32px 36px 28px;
   position: relative;
   text-align: left;
-  margin-top: 10px;
-  /* Offset for accent bar if no banner */
 }
 
 .club-logo-img {
   position: absolute;
-  top: 24px;
-  left: 24px;
-  width: 60px;
-  height: 60px;
+  top: 30px;
+  left: 36px;
+  width: 56px;
+  height: 56px;
   object-fit: contain;
+  border-radius: 8px;
 }
 
 .header-text-wrapper {
-  margin-top: 10px;
+  margin-top: 2px;
 }
 
 .form-title {
-  font-size: 2rem;
-  font-weight: 500;
+  font-size: 2.1rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--theme-text-main);
-  margin-bottom: 0.5rem;
-  line-height: 1.2;
+  margin-bottom: 8px;
+  line-height: 1.25;
 }
 
 .form-subtitle {
-  font-size: 1rem;
+  font-size: 1.02rem;
+  color: var(--theme-text-secondary);
+  line-height: 1.6;
+}
+
+/* --- SECTIONS & QUESTION CARDS --- */
+.form-section-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  animation: sectionFadeIn 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sectionFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.section-header-card {
+  background: var(--theme-bg-card);
+  border-radius: var(--radius-md);
+  padding: 26px 30px;
+  margin-bottom: 20px;
+  border: 1px solid var(--theme-card-border);
+  border-top: 4px solid var(--theme-primary);
+  box-shadow: var(--shadow-card);
+}
+
+.section-indicator {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--theme-primary);
+  margin-bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-title {
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--theme-text-main);
+  margin-bottom: 6px;
+}
+
+.section-description {
+  font-size: 0.95rem;
   color: var(--theme-text-secondary);
   line-height: 1.5;
 }
+/* --- PROGRESS BAR --- */
+.form-progress-bar {
+  margin-bottom: 20px;
+}
 
-/* --- SECTIONS & CARDS --- */
-.form-section, .form-section-page {
-  background: rgba(var(--theme-bg-card-rgb, 255, 255, 255), 0.7);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  padding: 40px;
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--theme-border);
+  overflow: hidden;
+  position: relative;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, var(--theme-primary), var(--theme-primary-hover));
+  transition: width 0.5s cubic-bezier(0.4, 0, 0.2, 1);
+  width: 0%;
+  position: relative;
+}
+
+.progress-fill::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 24px;
+  height: 100%;
+  border-radius: 0 99px 99px 0;
+  background: rgba(255, 255, 255, 0.35);
+  filter: blur(3px);
+}
+
+.progress-label {
+  text-align: right;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--theme-text-secondary);
+  margin-top: 6px;
+  letter-spacing: 0.02em;
+}
+
+/* --- QUESTION CARDS --- */
+.question-card {
+  background: var(--theme-bg-card);
+  border: 1px solid var(--theme-card-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
-  margin-bottom: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.4);
+  padding: 24px 28px;
+  margin-bottom: 18px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
   position: relative;
-  transition: box-shadow 0.3s ease, border-color 0.3s ease, transform 0.3s ease;
 }
 
-[data-theme="dark"] .form-section, [data-theme="dark"] .form-section-page {
-  background: rgba(30, 30, 30, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.05);
-}
-
-.form-section:hover, .form-section-page:hover {
-  transform: translateY(-2px);
+.question-card:hover {
   box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
 }
 
-.form-section:focus-within, .form-section-page:focus-within {
-  border: 1px solid var(--theme-primary);
+.question-card:focus-within {
+  border-color: rgba(var(--theme-primary-rgb), 0.5);
+  box-shadow: 0 0 0 3px var(--theme-primary-light), var(--shadow-hover);
 }
 
-.form-group {
-  margin-bottom: 1.5rem;
+.question-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.question-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: var(--theme-primary-light);
+  color: var(--theme-primary);
+  border: 1px solid rgba(var(--theme-primary-rgb), 0.25);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.question-title-wrap {
+  flex: 1;
 }
 
 .form-label {
-  display: block;
-  font-size: 1rem;
-  font-weight: 500;
-  margin-bottom: 1rem;
+  display: inline-block;
+  font-size: 1.05rem;
+  font-weight: 600;
   color: var(--theme-text-main);
+  margin-bottom: 2px;
+  line-height: 1.4;
 }
 
-/* --- INPUTS --- */
-/* --- INPUTS (Material Design Style) --- */
+.required-asterisk {
+  color: var(--theme-error);
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.field-description {
+  font-size: 0.88rem;
+  color: var(--theme-text-secondary);
+  line-height: 1.5;
+  margin-top: 4px;
+}
+
+.form-note-block {
+  background: var(--theme-bg-card);
+  border: 1px solid var(--theme-card-border);
+  border-left: 4px solid var(--theme-primary);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  padding: 18px 22px;
+  font-size: 0.95rem;
+  color: var(--theme-text-main);
+  line-height: 1.6;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow-card);
+}
+
+.display-image-field {
+  width: 100%;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  object-fit: cover;
+}
+
+/* --- MODERN INPUTS --- */
 .form-input {
   width: 100%;
-  padding: 14px 18px;
-  font-size: 1rem;
+  padding: 12px 16px;
+  font-size: 0.98rem;
   font-family: inherit;
-  border: 2px solid transparent;
-  border-radius: var(--radius-md);
-  background: rgba(var(--theme-text-main-rgb, 32,33,36), 0.04);
+  border: 1.5px solid var(--theme-input-border);
+  border-radius: 10px;
+  background: var(--theme-input-bg);
   color: var(--theme-text-main);
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-  margin-top: 8px;
-}
-
-[data-theme="dark"] .form-input {
-  background: rgba(255, 255, 255, 0.05);
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  margin-top: 4px;
 }
 
 .form-input:hover {
-  background: rgba(var(--theme-text-main-rgb, 32,33,36), 0.07);
+  border-color: rgba(var(--theme-primary-rgb), 0.4);
 }
 
 .form-input:focus {
   outline: none;
   border-color: var(--theme-primary);
-  background: transparent;
-  box-shadow: 0 0 0 4px rgba(var(--theme-primary-rgb, 37, 99, 235), 0.15);
+  background: var(--theme-bg-card);
+  box-shadow: 0 0 0 4px var(--theme-primary-light);
   transform: translateY(-1px);
 }
 
-/* Animated Underline Effect (Pseudo-element approach for centered expansion if desired, 
-   but standard Google Forms just creates a 2px thick line. The border-bottom change above suffices for the "look". 
-   To make it "exactly like" Google Forms, we need the 0-width to 100-width animation from center.) */
-
-.form-group {
-  position: relative;
-  /* For positioning pseudo-elements if needed */
-  margin-bottom: 1.5rem;
-}
-
-/* Add a focus-indicator div in JS or rely on simple border transition. 
-   Google Forms uses a scale transformation. 
-   For now, the border-bottom transition of color is the "clean" version. 
-   To add the scale effect, we'd need a wrapper. 
-   Let's stick to the clean border transition which is 90% of the feel. */
-
-[data-theme="dark"] .form-input::placeholder {
-  color: #9aa0a6;
-  opacity: 0;
-  /* Google Forms hides placeholder until focused usually, or float labels. 
-                   If not using float labels, keep visible but subtle. */
-}
-
 .form-input::placeholder {
-  font-family: inherit;
-  font-size: 1rem;
-  opacity: 0.6;
-  color: var(--theme-text-secondary);
+  color: var(--theme-text-muted);
+  opacity: 0.8;
 }
 
-.form-input.whatsapp {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%2325D366' d='M16 2C8.28 2 2 8.28 2 16c0 2.82.74 5.45 2.03 7.74L2 30l6.45-2.03A13.94 13.94 0 0016 30c7.72 0 14-6.28 14-14S23.72 2 16 2z'/%3E%3C/svg%3E");
+textarea.form-input {
+  resize: vertical;
+  min-height: 95px;
+  line-height: 1.5;
+}
+
+.form-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-size: 20px;
-  background-position: right 0 center;
-  padding-right: 30px;
+  background-position: right 14px center;
+  background-size: 14px;
+  padding-right: 42px;
+  cursor: pointer;
 }
 
 /* --- DATE PICKER STYLING --- */
 input[type="date"].form-input {
   position: relative;
   padding-right: 40px;
-  cursor:
-    url("data:image/svg+xml,%3Csvg width='32' height='32' viewBox='0 0 32 32' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle cx='16' cy='16' r='8' fill='rgba(255, 100, 100, 0.4)' stroke='white' stroke-width='1.5' /%3E%3C/svg%3E")
-      16 16,
-    pointer;
+  cursor: pointer;
 }
 
 input[type="date"]::-webkit-calendar-picker-indicator {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='2' ry='2'%3E%3C/rect%3E%3Cline x1='16' y1='2' x2='16' y2='6'%3E%3C/line%3E%3Cline x1='8' y1='2' x2='8' y2='6'%3E%3C/line%3E%3Cline x1='3' y1='10' x2='21' y2='10'%3E%3C/line%3E%3C/svg%3E");
-  background-position: center;
-  background-size: contain;
-  background-repeat: no-repeat;
-  box-sizing: border-box;
   cursor: pointer;
   height: 20px;
   width: 20px;
-  opacity: 0.6;
+  opacity: 0.7;
   transition: var(--transition);
   filter: invert(var(--calendar-invert, 0));
-  color: var(--theme-primary);
 }
 
 [data-theme="dark"] input[type="date"] {
   --calendar-invert: 1;
 }
 
-input[type="date"]:hover::-webkit-calendar-picker-indicator {
-  opacity: 1;
-  transform: scale(1.1);
-}
-
-input[type="date"]:focus {
-  background: var(--theme-input-bg, rgba(0, 0, 0, 0.02));
-  border-bottom-width: 2px;
-}
-
 /* --- PHONE INPUT WRAPPER --- */
+.phone-input-wrapper {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.phone-input-wrapper .country-picker-container {
+  flex-shrink: 0;
+}
+
+.phone-input-wrapper .form-input {
+  margin-top: 0;
+}
+
 /* --- ADVANCED COUNTRY PICKER --- */
 .country-picker-container {
   position: relative;
@@ -464,23 +617,24 @@ input[type="date"]:focus {
 }
 
 .country-picker-btn {
-  padding: 12px 0;
-  font-size: 1.1rem;
-  border: none;
-  border-bottom: 1px solid var(--theme-border);
-  background: transparent;
+  padding: 10px 14px;
+  font-size: 0.95rem;
+  border: 1.5px solid var(--theme-input-border);
+  border-radius: 10px;
+  background: var(--theme-input-bg);
   color: var(--theme-text-main);
   cursor: pointer;
-  min-width: 80px;
+  min-width: 90px;
   font-weight: 500;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 100%;
+  height: 46px;
+  transition: var(--transition);
 }
 
 .country-picker-btn:hover {
-  border-bottom-color: var(--theme-primary);
+  border-color: var(--theme-primary);
 }
 
 .country-picker-dropdown {
@@ -491,26 +645,19 @@ input[type="date"]:focus {
   background: var(--theme-bg-card);
   border: 1px solid var(--theme-border);
   border-radius: var(--radius-md);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
   z-index: 1000;
-  margin-top: 4px;
+  margin-top: 6px;
   display: none;
   flex-direction: column;
   overflow: hidden;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(12px);
   animation: fadeInDown 0.2s ease-out;
 }
 
 @keyframes fadeInDown {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .country-picker-dropdown.show {
@@ -528,7 +675,7 @@ input[type="date"]:focus {
   padding: 8px 12px;
   border: 1px solid var(--theme-border);
   border-radius: var(--radius-sm);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   background: var(--theme-bg-card);
   color: var(--theme-text-main);
   outline: none;
@@ -539,13 +686,13 @@ input[type="date"]:focus {
 }
 
 .country-list {
-  max-height: 250px;
+  max-height: 240px;
   overflow-y: auto;
-  padding: 5px 0;
+  padding: 4px 0;
 }
 
 .country-item {
-  padding: 10px 15px;
+  padding: 9px 14px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -554,16 +701,16 @@ input[type="date"]:focus {
 }
 
 .country-item:hover {
-  background: var(--theme-bg-page);
+  background: var(--theme-primary-light);
 }
 
 .country-item .flag {
-  font-size: 1.2rem;
+  font-size: 1.15rem;
 }
 
 .country-item .name {
   flex: 1;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   color: var(--theme-text-main);
 }
 
@@ -573,122 +720,188 @@ input[type="date"]:focus {
   font-weight: 500;
 }
 
-.phone-input-wrapper .form-input {
-  flex: 1;
-}
-
-/* --- RADIO BUTTON OPTIONS --- */
-.radio-group {
+/* --- CHOICE CARDS (Radio & Checkbox) --- */
+.choice-group {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  margin-top: 6px;
 }
 
-/* --- RADIO & CHECKBOX (Material Style) --- */
-.radio-group {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.radio-option {
+.choice-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 0;
-  transition: 0.2s;
+  gap: 14px;
+  padding: 13px 18px;
+  border-radius: 12px;
+  border: 1.5px solid var(--theme-border);
+  background: var(--theme-input-bg);
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  position: relative;
 }
 
-.radio-option input[type="radio"] {
-  -webkit-appearance: none;
-  appearance: none;
+.choice-card:hover {
+  border-color: rgba(var(--theme-primary-rgb), 0.4);
+  background: var(--theme-primary-light);
+  transform: translateY(-1px);
+}
+
+.choice-card:has(input:checked) {
+  border-color: var(--theme-primary);
+  background: var(--theme-primary-light);
+  box-shadow: 0 0 0 1px var(--theme-primary);
+}
+
+.choice-card input[type="radio"],
+.choice-card input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+}
+
+/* Radio Control */
+.choice-custom-control.radio-control {
   width: 20px;
   height: 20px;
-  border: 2px solid var(--theme-text-secondary);
   border-radius: 50%;
-  outline: none;
-  position: relative;
-  transition: 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  cursor: pointer;
+  border: 2px solid var(--theme-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 0.2s ease;
   background: transparent;
 }
 
-.radio-option input[type="radio"]:checked {
-  border-color: var(--theme-primary);
-}
-
-.radio-option input[type="radio"]:checked::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 10px;
-  height: 10px;
-  background: var(--theme-primary);
+.radio-dot {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  animation: materialRipple 0.3s ease-out;
-}
-
-@keyframes materialRipple {
-  from {
-    transform: translate(-50%, -50%) scale(0);
-    opacity: 0;
-  }
-
-  to {
-    transform: translate(-50%, -50%) scale(1);
-    opacity: 1;
-  }
-}
-
-/* Mimic Checkbox style too if generic fields are used */
-.checkbox-option input[type="checkbox"] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--theme-text-secondary);
-  border-radius: 2px;
-  transition: 0.2s;
-  cursor: pointer;
-  position: relative;
-}
-
-.checkbox-option input[type="checkbox"]:checked {
   background: var(--theme-primary);
+  transform: scale(0);
+  transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+.choice-card:has(input:checked) .radio-control {
   border-color: var(--theme-primary);
 }
 
-.checkbox-option input[type="checkbox"]:checked::after {
-  content: "✓";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  color: white;
-  font-size: 12px;
+.choice-card:has(input:checked) .radio-dot {
+  transform: scale(1);
 }
 
-.radio-option span,
-.checkbox-option span {
-  color: var(--theme-text-main);
-  font-size: 1rem;
-  font-weight: 400;
-}
-
-/* --- OTHER --- */
-.error-message {
-  font-size: 0.75rem;
-  color: var(--theme-error);
-  margin-top: 8px;
+/* Checkbox Control */
+.choice-custom-control.checkbox-control {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 2px solid var(--theme-text-muted);
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: transparent;
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  background: transparent;
 }
 
-.error-message::before {
-  content: "⚠";
+.choice-card:has(input:checked) .checkbox-control {
+  background: var(--theme-primary);
+  border-color: var(--theme-primary);
+  color: #ffffff;
+}
+
+.choice-label {
+  font-size: 0.98rem;
+  color: var(--theme-text-main);
+  line-height: 1.4;
+  font-weight: 450;
+  transition: color 0.2s ease;
+}
+
+.choice-card:has(input:checked) .choice-label {
+  font-weight: 550;
+  color: var(--theme-text-main);
+}
+
+/* Fallback for legacy browsers */
+.choice-card input:checked ~ .radio-control {
+  border-color: var(--theme-primary);
+}
+.choice-card input:checked ~ .radio-control .radio-dot {
+  transform: scale(1);
+}
+.choice-card input:checked ~ .checkbox-control {
+  background: var(--theme-primary);
+  border-color: var(--theme-primary);
+  color: #ffffff;
+}
+
+/* --- RATING SCALE WIDGET --- */
+.scale-widget {
+  margin-top: 8px;
+}
+
+.scale-pills-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.scale-pill {
+  flex: 1;
+  min-width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  border: 1.5px solid var(--theme-border);
+  background: var(--theme-bg-card);
+  color: var(--theme-text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.scale-pill:hover {
+  border-color: var(--theme-primary);
+  transform: translateY(-2px);
+}
+
+.scale-pill.active {
+  background: var(--theme-primary);
+  border-color: var(--theme-primary);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(var(--theme-primary-rgb), 0.35);
+  transform: translateY(-2px);
+}
+
+.scale-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.82rem;
+  color: var(--theme-text-secondary);
+  font-weight: 500;
+  padding: 0 4px;
+}
+
+/* --- ERROR & ACTIONS --- */
+.error-message {
+  font-size: 0.82rem;
+  color: var(--theme-error);
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
 }
 
 .form-actions {
@@ -696,24 +909,22 @@ input[type="date"]:focus {
   justify-content: space-between;
   align-items: center;
   width: 100%;
-  margin-top: 24px;
+  margin-top: 28px;
   padding: 0 4px;
-  /* Slight horizontal padding to prevent edge touching */
-  margin-bottom: 24px;
-  /* Space from footer */
+  margin-bottom: 28px;
 }
 
 .submit-btn {
   background: linear-gradient(135deg, var(--theme-primary), var(--theme-primary-hover));
   color: white;
-  padding: 14px 36px;
-  border-radius: 50px;
-  font-size: 1.05rem;
+  padding: 13px 32px;
+  border-radius: 12px;
+  font-size: 1rem;
   border: none;
   font-weight: 600;
-  letter-spacing: 0.02em;
-  box-shadow: 0 8px 20px -6px rgba(var(--theme-primary-rgb, 37, 99, 235), 0.5);
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  letter-spacing: 0.01em;
+  box-shadow: 0 6px 20px -4px rgba(var(--theme-primary-rgb), 0.4);
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -722,13 +933,57 @@ input[type="date"]:focus {
 }
 
 .submit-btn:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 12px 25px -6px rgba(var(--theme-primary-rgb, 37, 99, 235), 0.6);
-  filter: brightness(1.05);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 25px -4px rgba(var(--theme-primary-rgb), 0.55);
+  filter: brightness(1.04);
 }
 
 .submit-btn:active {
-  transform: translateY(0);
+  transform: scale(0.98);
+}
+
+.back-btn {
+  background: transparent;
+  color: var(--theme-text-secondary);
+  padding: 13px 28px;
+  border-radius: 12px;
+  font-size: 1rem;
+  border: 1.5px solid var(--theme-border);
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.back-btn:hover {
+  border-color: var(--theme-primary);
+  color: var(--theme-primary);
+  background: var(--theme-primary-light);
+  transform: translateY(-2px);
+}
+
+.back-btn:active {
+  transform: scale(0.98);
+}
+
+.clear-btn {
+  background: transparent;
+  border: none;
+  color: var(--theme-text-secondary);
+  font-size: 0.92rem;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 10px 16px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.clear-btn:hover {
+  color: var(--theme-error);
+  background: rgba(239, 68, 68, 0.08);
 }
 
 .success-message {
@@ -863,57 +1118,9 @@ select.form-input option {
   color: var(--theme-text-main);
 }
 
-/* --- FIX CHECKBOX LAYOUT --- */
-.checkbox-group {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.checkbox-option {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 0;
-  cursor: pointer;
-}
-
-.clear-btn {
-  background: rgba(var(--theme-text-secondary-rgb, 95,99,104), 0.1);
-  border: 1px solid transparent;
-  color: var(--theme-text-secondary);
-  font-weight: 600;
-  text-decoration: none;
-  padding: 12px 24px;
-  border-radius: 50px;
-  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-  cursor: pointer;
-}
-
-[data-theme="dark"] .clear-btn {
-  background: rgba(255, 255, 255, 0.08);
-  color: #e8eaed;
-}
-
-.clear-btn:hover {
-  background: rgba(var(--theme-text-secondary-rgb, 95,99,104), 0.15);
-  color: var(--theme-text-main);
-  transform: translateY(-2px);
-}
-
-.clear-btn:active {
-  transform: translateY(0);
-}
-
+/* --- MOBILE RESPONSIVE --- */
 @media (max-width: 600px) {
-  /* Remove custom cursors on mobile */
-  body,
-  a,
-  button,
-  .radio-option,
-  .checkbox-label,
-  .theme-toggle-btn,
-  input[type="date"].form-input {
+  body {
     cursor: auto !important;
   }
 
@@ -921,55 +1128,72 @@ select.form-input option {
     padding: 8px;
   }
 
-  .form-header-card,
-  .form-section,
-  .form-section-page,
-  .success-message {
-    border-radius: 12px;
+  .form-header-card {
+    border-radius: 14px;
     margin-bottom: 16px;
   }
 
-  /* Reduce spacing on mobile to fix "spaced out" look */
-  .form-section {
-    padding: 16px;
-    /* Slightly tighter horizontal padding */
-  }
-
   .header-content {
-    padding: 16px 12px;
+    padding: 20px 18px 16px;
   }
 
-  .form-group {
-    margin-bottom: 0.85rem;
-    /* Reduced from 1rem */
+  .form-title {
+    font-size: 1.6rem;
+  }
+
+  .question-card {
+    padding: 18px 16px;
+    margin-bottom: 14px;
+    border-radius: 12px;
+  }
+
+  .question-header {
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .question-badge {
+    min-width: 22px;
+    height: 22px;
+    font-size: 0.75rem;
   }
 
   .form-label {
     font-size: 0.95rem;
-    margin-bottom: 0.5rem;
   }
 
-  /* Fix huge inputs on mobile */
   .form-input {
-    font-size: 1rem;
-    /* Standard readable size */
-    padding: 8px 0;
+    font-size: 0.95rem;
+    padding: 10px 14px;
   }
 
-  .country-picker-btn {
-    font-size: 1rem;
-    padding: 8px 0;
+  .choice-card {
+    padding: 11px 14px;
+    gap: 12px;
   }
 
-  /* Prevent dropdown overflow */
+  .scale-pill {
+    min-width: 36px;
+    height: 38px;
+    font-size: 0.9rem;
+  }
+
+  .section-header-card {
+    padding: 18px 16px;
+    margin-bottom: 14px;
+  }
+
   .country-picker-dropdown {
     width: 100%;
     max-width: 300px;
     left: 0;
   }
 
-  .success-message {
+  .success-message,
+  .form-closed-message,
+  .form-exit-message {
     padding: 40px 20px;
+    border-radius: 14px;
   }
 
   .success-icon-wrapper {
@@ -978,16 +1202,38 @@ select.form-input option {
   }
 
   .success-title {
-    font-size: 1.4rem;
+    font-size: 1.35rem;
   }
 
-  /* Center the success button and match the new link-style */
+  .form-actions {
+    flex-direction: row;
+    gap: 10px;
+    margin-top: 20px;
+    margin-bottom: 20px;
+  }
+
+  .submit-btn {
+    padding: 12px 24px;
+    font-size: 0.95rem;
+  }
+
   .success-btn {
     display: block;
     width: fit-content;
     margin: 1.2rem auto 0 auto;
     border: none;
     padding: 10px 0;
+  }
+
+  .header-controls {
+    top: 12px;
+    right: 12px;
+  }
+
+  .control-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 1rem;
   }
 }
 
@@ -1106,14 +1352,19 @@ select.form-input option {
 
 /* --- FORM FOOTER / COPYRIGHT --- */
 .form-footer {
-  text-align: right;
-  padding: 20px;
-  margin-top: 20px;
-  opacity: 0.8;
+  text-align: center;
+  padding: 24px 16px 36px;
+  margin-top: 12px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
 }
 
 .form-footer p {
-  font-size: 0.9rem;
-  color: var(--theme-text-secondary);
+  font-size: 0.88rem;
+  color: var(--theme-text-muted);
   margin: 0;
+  text-align: center;
+  letter-spacing: 0.2px;
 }

@@ -1,0 +1,10 @@
+# Local Development Environment Variables / Secrets
+# For Cloudflare Wrangler local development:
+# Copy this file to `api/.dev.vars` and supply your local values.
+# NEVER commit `.dev.vars` to version control.
+
+ADMIN_PASSWORD=your_local_admin_password_here
+JWT_SECRET=your_local_jwt_secret_here
+TURNSTILE_SECRET=your_local_turnstile_secret_here
+RESPONSE_IDENTITY_SECRET=
+

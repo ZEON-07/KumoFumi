@@ -1,10 +1,11 @@
 import { SignJWT, jwtVerify } from "jose";
+
 export async function signToken(payload, secret) {
     const secretKey = new TextEncoder().encode(secret);
     return await new SignJWT(payload)
         .setProtectedHeader({ alg: "HS256" })
         .setIssuedAt()
-        .setExpirationTime("365d") // Token expires in 365 days
+        .setExpirationTime("30d")
         .sign(secretKey);
 }
 
@@ -14,7 +15,7 @@ export async function verifyToken(token, secret) {
         const { payload } = await jwtVerify(token, secretKey);
         return payload;
     } catch (error) {
-        return null; // Invalid token
+        return null;
     }
 }
 
@@ -45,35 +46,95 @@ async function compareHashes(a, b) {
 }
 
 /**
- * Hash a password with a salt using SHA-256.
- * Format: hex(SHA-256(salt + ":" + password))
+ * PBKDF2 Password Hashing (100,000 iterations of SHA-256)
+ * Supported natively by Cloudflare Workers Web Crypto API.
+ * Format: pbkdf2:100000:<salt>:<hexHash>
  * @param {string} password
  * @param {string} salt - crypto.randomUUID()
- * @returns {Promise<string>} hex hash
+ * @returns {Promise<string>}
  */
 export async function hashPassword(password, salt) {
     const enc = new TextEncoder();
-    const data = enc.encode(`${salt}:${password}`);
-    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-    return Array.from(new Uint8Array(hashBuffer))
+    const keyMaterial = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(password),
+        { name: "PBKDF2" },
+        false,
+        ["deriveBits"]
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+        {
+            name: "PBKDF2",
+            salt: enc.encode(salt),
+            iterations: 100000,
+            hash: "SHA-256"
+        },
+        keyMaterial,
+        256
+    );
+    const hex = Array.from(new Uint8Array(derivedBits))
         .map(b => b.toString(16).padStart(2, "0"))
         .join("");
+    return `pbkdf2:100000:${salt}:${hex}`;
 }
 
 /**
- * Verify a sub-admin password against a stored hash and salt.
- * @param {string} inputPassword - The user-provided password
- * @param {string} storedHash - The hex SHA-256 hash stored in DB
- * @param {string} storedSalt - The UUID salt stored in DB
+ * Verify a user password against a stored hash and salt.
+ * Supports PBKDF2 and backwards-compatible salted SHA-256.
+ * @param {string} inputPassword - User provided password
+ * @param {string} storedHash - Stored hash (PBKDF2 format or legacy hex)
+ * @param {string} storedSalt - Salt stored in DB
  * @returns {Promise<boolean>}
  */
-export async function verifySubAdminPassword(inputPassword, storedHash, storedSalt) {
+export async function verifyUserPassword(inputPassword, storedHash, storedSalt) {
     if (!inputPassword || !storedHash || !storedSalt) return false;
-    const computedHash = await hashPassword(inputPassword, storedSalt);
-    // Constant-time compare the hex strings
     const enc = new TextEncoder();
-    const a = enc.encode(computedHash);
+
+    if (storedHash.startsWith("pbkdf2:")) {
+        const parts = storedHash.split(":");
+        if (parts.length !== 4) return false;
+        const iterations = parseInt(parts[1], 10);
+        const salt = parts[2];
+        const expectedHex = parts[3];
+
+        const keyMaterial = await crypto.subtle.importKey(
+            "raw",
+            enc.encode(inputPassword),
+            { name: "PBKDF2" },
+            false,
+            ["deriveBits"]
+        );
+        const derivedBits = await crypto.subtle.deriveBits(
+            {
+                name: "PBKDF2",
+                salt: enc.encode(salt),
+                iterations: iterations,
+                hash: "SHA-256"
+            },
+            keyMaterial,
+            256
+        );
+        const computedHex = Array.from(new Uint8Array(derivedBits))
+            .map(b => b.toString(16).padStart(2, "0"))
+            .join("");
+
+        const a = enc.encode(computedHex);
+        const b = enc.encode(expectedHex);
+        if (a.length !== b.length) return false;
+        return crypto.subtle.timingSafeEqual(a, b);
+    }
+
+    // Legacy salted SHA-256 fallback: hex(SHA-256(salt + ":" + password))
+    const legacyData = enc.encode(`${storedSalt}:${inputPassword}`);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", legacyData);
+    const computedHex = Array.from(new Uint8Array(hashBuffer))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+    const a = enc.encode(computedHex);
     const b = enc.encode(storedHash);
     if (a.length !== b.length) return false;
     return crypto.subtle.timingSafeEqual(a, b);
 }
+
+// Alias for backwards-compatibility with previous sub-admin code
+export const verifySubAdminPassword = verifyUserPassword;

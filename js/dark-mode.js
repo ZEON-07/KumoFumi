@@ -18,6 +18,9 @@
                 document.body.removeAttribute("data-theme");
             }
 
+            const fpDark = document.getElementById("flatpickrDarkTheme");
+            if (fpDark) fpDark.disabled = !isDark;
+
             // Update all toggle elements found on the page
             toggleSelectors.forEach(selector => {
                 const elements = document.querySelectorAll(selector);

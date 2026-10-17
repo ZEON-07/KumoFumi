@@ -3,11 +3,19 @@ main = "src/index.js"
 compatibility_date = "2026-01-26"
 
 # =========================
-# DEFAULT (LOCAL DEV)
+# DEFAULT — LOCAL DEVELOPMENT
 # =========================
+
 [vars]
-ALLOWED_ORIGIN = "*"
+ALLOWED_ORIGIN = "http://localhost:3000,http://127.0.0.1:3000"
+APP_ORIGIN = "http://127.0.0.1:8787"
 ENVIRONMENT = "development"
+R2_STORAGE_ENABLED = "false"
+
+# Secrets such as RESEND_API_KEY, JWT_SECRET, DRIVE_ENCRYPTION_KEY,
+# GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI,
+# CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET
+# must be placed in api/.dev.vars, not in this file.
 
 [[d1_databases]]
 binding = "DB"
@@ -18,16 +26,30 @@ database_id = "b8f2c19e-30d8-4b8b-8b25-68632d9700aa"
 binding = "LIMITER"
 id = "77e2b6347dbb43fdb50b6d7b8d1adb56"
 
+# Local Wrangler creates a local simulated R2 bucket.
+[[r2_buckets]]
+binding = "FORM_UPLOADS"
+bucket_name = "custom-forms-images"
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+
 
 # =========================
 # PRODUCTION
 # =========================
+
 [env.production]
 name = "custom-forms-api"
 
 [env.production.vars]
 ALLOWED_ORIGIN = "https://forms.ceal.in"
+APP_ORIGIN = "https://forms.ceal.in"
 ENVIRONMENT = "production"
+
+# Keep false until the production R2 bucket exists and migrations are applied.
+R2_STORAGE_ENABLED = "false"
 
 [[env.production.d1_databases]]
 binding = "DB"
@@ -36,4 +58,12 @@ database_id = "b8f2c19e-30d8-4b8b-8b25-68632d9700aa"
 
 [[env.production.kv_namespaces]]
 binding = "LIMITER"
-id = "77e2b6347dbb43fdb50b6d7b8d1adb56"
+id = "77e2b6347dbf43fdb50b6d7b8d1adb56"
+
+[[env.production.r2_buckets]]
+binding = "FORM_UPLOADS"
+bucket_name = "custom-forms-images"
+
+[env.production.assets]
+directory = "../dist"
+binding = "ASSETS"

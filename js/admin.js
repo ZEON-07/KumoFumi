@@ -1,4 +1,197 @@
 import { API_BASE } from "./api.js";
+import {
+  FORM_TEMPLATES,
+  TEMPLATE_CATEGORIES,
+  instantiateTemplate,
+  filterTemplates,
+} from "./templates.js";
+
+// --- Rich Text Formatting Utilities & WYSIWYG Engine ---
+export function parseFormattedText(text) {
+  if (!text) return "";
+  if (typeof text !== "string") return String(text);
+
+  // Security: prevent script injection & event handlers
+  let clean = text
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+    .replace(/on\w+\s*=\s*(['"]).*?\1/gi, "")
+    .replace(/javascript:/gi, "");
+
+  // Convert encoded formatting tags to actual HTML so raw tags are never shown as text
+  clean = clean
+    .replace(/&lt;(\/?(b|i|u|strong|em|div|span|p|br))\b(.*?)&gt;/gi, "<$1$3>");
+
+  // Markdown-like shorthand support
+  clean = clean.replace(/\*\*(.*?)\*\*/g, "<b>$1</b>");
+  clean = clean.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<i>$2</i>");
+  clean = clean.replace(/__(.*?)__/g, "<u>$1</u>");
+
+  // If there are raw newline characters without block tags, convert to <br>
+  if (!clean.includes("<br>") && !clean.includes("<div>") && !clean.includes("<p>")) {
+    clean = clean.replace(/\n/g, "<br>");
+  }
+
+  return clean;
+}
+
+export function getRichValue(el) {
+  if (!el) return "";
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    return el.value ? el.value.trim() : "";
+  }
+  const text = (el.textContent || "").trim();
+  if (!text && !el.innerHTML.includes("<img")) return "";
+  return el.innerHTML.trim();
+}
+
+export function setRichValue(el, val) {
+  if (!el) return;
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    el.value = val || "";
+  } else {
+    el.innerHTML = parseFormattedText(val || "");
+    try {
+      el.value = parseFormattedText(val || "");
+    } catch (_) {}
+  }
+}
+
+export function makeRichEditable(el, onChange) {
+  if (!el) return el;
+  if (!el._hasRichProps) {
+    el._hasRichProps = true;
+    if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA") {
+      el.setAttribute("contenteditable", "true");
+
+      try {
+        Object.defineProperty(el, "value", {
+          get() {
+            return getRichValue(this);
+          },
+          set(val) {
+            setRichValue(this, val);
+          },
+          configurable: true,
+        });
+
+        Object.defineProperty(el, "placeholder", {
+          get() {
+            return this.getAttribute("data-placeholder") || "";
+          },
+          set(val) {
+            this.setAttribute("data-placeholder", val || "");
+          },
+          configurable: true,
+        });
+      } catch (e) {
+        console.warn("Could not define property on rich element", e);
+      }
+    }
+  }
+
+  if (onChange) {
+    el.addEventListener("input", onChange);
+  }
+  return el;
+}
+
+export function attachFormatKeyboardShortcuts(inputEl) {
+  if (!inputEl) return;
+  inputEl.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === "b") {
+        e.preventDefault();
+        document.execCommand("bold", false, null);
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } else if (key === "i") {
+        e.preventDefault();
+        document.execCommand("italic", false, null);
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } else if (key === "u") {
+        e.preventDefault();
+        document.execCommand("underline", false, null);
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+}
+
+export function setupRichTextToolbar(toolbarEl, editableEl, onUpdate) {
+  if (!toolbarEl || !editableEl) return;
+  makeRichEditable(editableEl);
+  attachFormatKeyboardShortcuts(editableEl);
+
+  const buttons = toolbarEl.querySelectorAll(".format-btn");
+
+  function updateActiveState() {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const anchor = sel.anchorNode;
+    if (!anchor || (!editableEl.contains(anchor) && editableEl !== anchor)) {
+      return;
+    }
+
+    buttons.forEach((btn) => {
+      const cmd = btn.dataset.cmd;
+      if (!cmd) return;
+      let active = false;
+      try {
+        if (cmd === "bold" || cmd === "italic" || cmd === "underline") {
+          active = document.queryCommandState(cmd);
+        } else if (cmd === "align-left" || cmd === "justifyLeft") {
+          active = document.queryCommandState("justifyLeft");
+        } else if (cmd === "align-center" || cmd === "justifyCenter") {
+          active = document.queryCommandState("justifyCenter");
+        } else if (cmd === "align-right" || cmd === "justifyRight") {
+          active = document.queryCommandState("justifyRight");
+        }
+      } catch (_) {}
+
+      btn.classList.toggle("active", Boolean(active));
+    });
+  }
+
+  editableEl.addEventListener("keyup", updateActiveState);
+  editableEl.addEventListener("mouseup", updateActiveState);
+  editableEl.addEventListener("input", updateActiveState);
+  editableEl.addEventListener("focus", updateActiveState);
+  document.addEventListener("selectionchange", updateActiveState);
+
+  buttons.forEach((btn) => {
+    // Keep focus & selection in the editable area when clicking the button
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      editableEl.focus();
+
+      const cmd = btn.dataset.cmd;
+      if (!cmd) return;
+
+      if (cmd === "bold") {
+        document.execCommand("bold", false, null);
+      } else if (cmd === "italic") {
+        document.execCommand("italic", false, null);
+      } else if (cmd === "underline") {
+        document.execCommand("underline", false, null);
+      } else if (cmd === "align-left" || cmd === "justifyLeft") {
+        document.execCommand("justifyLeft", false, null);
+      } else if (cmd === "align-center" || cmd === "justifyCenter") {
+        document.execCommand("justifyCenter", false, null);
+      } else if (cmd === "align-right" || cmd === "justifyRight") {
+        document.execCommand("justifyRight", false, null);
+      }
+
+      editableEl.dispatchEvent(new Event("input", { bubbles: true }));
+      setTimeout(updateActiveState, 10);
+      if (typeof onUpdate === "function") onUpdate();
+    });
+  });
+}
 
 // State
 let currentResponses = [];
@@ -14,11 +207,8 @@ let currentDesign = {
   responseLimit: null,
   closingDate: null,
   allowMultipleResponses: true,
+  multipleResponseProtection: "standard",
   webTitle: "",
-  cloudinary: {
-    cloudName: "dc9dkwuhy",
-    preset: "ml_default",
-  },
 };
 
 let backendForms = [];
@@ -56,17 +246,18 @@ document.addEventListener("DOMContentLoaded", () => {
     /* keep defaults */
   }
 
-  // --- 3-Minute Idle Timeout (Admin Security) ---
+  // --- 30-Minute Idle Timeout (Admin Security) ---
   let idleTimer;
-  const IDLE_TIMEOUT_MS = 3 * 60 * 1000; // 3 minutes
+  const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 
   function resetIdleTimer() {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       // Log out due to inactivity
       localStorage.removeItem("adminToken");
-      alert("You have been logged out due to inactivity.");
-      window.location.href = "index.html";
+      localStorage.removeItem("adminRole");
+      localStorage.removeItem("adminUsername");
+      window.location.href = "index.html?expired=true";
     }, IDLE_TIMEOUT_MS);
   }
 
@@ -79,70 +270,59 @@ document.addEventListener("DOMContentLoaded", () => {
     document.addEventListener(evt, resetIdleTimer, true);
   });
 
-  // --- Banner Upload UI Logic ---
-  {
-    const bannerUpload = document.getElementById("bannerUpload");
-    const bannerUploadLabel = document.getElementById("bannerUploadLabel");
-    if (bannerUpload && bannerUploadLabel) {
-      bannerUpload.addEventListener("change", function () {
-        const span = bannerUploadLabel.querySelector(".file-name");
-        if (this.files && this.files.length > 0) {
-          span.textContent = this.files[0].name;
-          bannerUploadLabel.classList.add("has-file");
-        } else {
-          span.textContent = "Click to upload banner";
-          bannerUploadLabel.classList.remove("has-file");
-        }
-      });
-      const removeBannerBtn = document.getElementById("removeBanner");
-      if (removeBannerBtn) {
-        removeBannerBtn.addEventListener("click", () => {
-          setTimeout(() => {
-            if (!bannerUpload.value) {
-              bannerUploadLabel.querySelector(".file-name").textContent =
-                "Click to upload banner";
-              bannerUploadLabel.classList.remove("has-file");
-            }
-          }, 10);
-        });
-      }
+  // --- Centralized Asset Previews Sync ---
+  function syncAssetPreviews() {
+    // 1. Banner
+    const bannerBox = document.getElementById("bannerPreviewBox");
+    const bannerDropzone = document.getElementById("bannerUploadDropzone");
+    const bannerImg = document.getElementById("bannerPreviewImg");
+    if (currentDesign.banner && currentDesign.banner.trim()) {
+      if (bannerImg) bannerImg.src = currentDesign.banner;
+      if (bannerBox) bannerBox.style.display = "flex";
+      if (bannerDropzone) bannerDropzone.style.display = "none";
+    } else {
+      if (bannerImg) bannerImg.src = "";
+      if (bannerBox) bannerBox.style.display = "none";
+      if (bannerDropzone) bannerDropzone.style.display = "flex";
+      const bannerUpload = document.getElementById("bannerUpload");
+      if (bannerUpload) bannerUpload.value = "";
+    }
+
+    // 2. Light Mode Logo
+    const lightBox = document.getElementById("logoLightPreviewBox");
+    const lightDropzone = document.getElementById("logoLightUploadDropzone");
+    const lightImg = document.getElementById("logoLightPreviewImg");
+    if (currentDesign.logoLight && currentDesign.logoLight.trim()) {
+      if (lightImg) lightImg.src = currentDesign.logoLight;
+      if (lightBox) lightBox.style.display = "flex";
+      if (lightDropzone) lightDropzone.style.display = "none";
+    } else {
+      if (lightImg) lightImg.src = "";
+      if (lightBox) lightBox.style.display = "none";
+      if (lightDropzone) lightDropzone.style.display = "flex";
+      const logoLightUpload = document.getElementById("logoLightUpload");
+      if (logoLightUpload) logoLightUpload.value = "";
+    }
+
+    // 3. Dark Mode Logo
+    const darkBox = document.getElementById("logoDarkPreviewBox");
+    const darkDropzone = document.getElementById("logoDarkUploadDropzone");
+    const darkImg = document.getElementById("logoDarkPreviewImg");
+    if (currentDesign.logoDark && currentDesign.logoDark.trim()) {
+      if (darkImg) darkImg.src = currentDesign.logoDark;
+      if (darkBox) darkBox.style.display = "flex";
+      if (darkDropzone) darkDropzone.style.display = "none";
+    } else {
+      if (darkImg) darkImg.src = "";
+      if (darkBox) darkBox.style.display = "none";
+      if (darkDropzone) darkDropzone.style.display = "flex";
+      const logoDarkUpload = document.getElementById("logoDarkUpload");
+      if (logoDarkUpload) logoDarkUpload.value = "";
     }
   }
 
-  // --- Logo Upload UI Logic ---
-  {
-    const logoLightUpload = document.getElementById("logoLightUpload");
-    const logoLightUploadLabel = document.getElementById(
-      "logoLightUploadLabel",
-    );
-    if (logoLightUpload && logoLightUploadLabel) {
-      logoLightUpload.addEventListener("change", function () {
-        const span = logoLightUploadLabel.querySelector(".file-name");
-        if (this.files && this.files.length > 0) {
-          span.textContent = this.files[0].name;
-          logoLightUploadLabel.classList.add("has-file");
-        } else {
-          span.textContent = "Click to upload light logo";
-          logoLightUploadLabel.classList.remove("has-file");
-        }
-      });
-    }
-
-    const logoDarkUpload = document.getElementById("logoDarkUpload");
-    const logoDarkUploadLabel = document.getElementById("logoDarkUploadLabel");
-    if (logoDarkUpload && logoDarkUploadLabel) {
-      logoDarkUpload.addEventListener("change", function () {
-        const span = logoDarkUploadLabel.querySelector(".file-name");
-        if (this.files && this.files.length > 0) {
-          span.textContent = this.files[0].name;
-          logoDarkUploadLabel.classList.add("has-file");
-        } else {
-          span.textContent = "Click to upload dark logo";
-          logoDarkUploadLabel.classList.remove("has-file");
-        }
-      });
-    }
-  }
+  // Initial asset sync
+  syncAssetPreviews();
 
   // --- Role-based UI gating ---
   const isSuperAdmin = currentUserRole === "superadmin";
@@ -278,10 +458,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Initialize
   loadFormsFromBackend();
+  loadUserQuota();
   // checkAndRestoreDraft moved to after initialization
 
   function cleanInvalidBranching() {
     const validSectionIds = new Set();
+    validSectionIds.add("section1");
     currentFields.forEach((f) => {
       if (f.type === "section_break") validSectionIds.add(f.id);
     });
@@ -325,6 +507,22 @@ document.addEventListener("DOMContentLoaded", () => {
             !validSectionIds.has(opt.goto)
           ) {
             opt.goto = "continue";
+            removedCount++;
+          }
+        });
+      }
+      if (f.scaleBranching) {
+        Object.keys(f.scaleBranching).forEach((val) => {
+          const goto = f.scaleBranching[val];
+          if (
+            goto &&
+            goto !== "continue" &&
+            goto !== "submit" &&
+            goto !== "exit" &&
+            !goto.startsWith("exit:") &&
+            !validSectionIds.has(goto)
+          ) {
+            f.scaleBranching[val] = "continue";
             removedCount++;
           }
         });
@@ -389,14 +587,12 @@ document.addEventListener("DOMContentLoaded", () => {
         if (formTitleInput)
           formTitleInput.value = currentDesign.formTitle || "";
         if (formDescInput)
-          formDescInput.value = currentDesign.formDescription || "";
+          setRichValue(formDescInput, currentDesign.formDescription || "");
         if (webTitleInput) webTitleInput.value = currentDesign.webTitle || "";
         if (responseLimitInput)
           responseLimitInput.value = currentDesign.responseLimit || "";
         
-        const closingDateInput = document.getElementById("closingDateInput");
-        if (closingDateInput)
-          closingDateInput.value = currentDesign.closingDate || "";
+        setClosingDateValue(currentDesign.closingDate || null);
         if (colorValueInput)
           colorValueInput.value = currentDesign.themeColor || "#db4437";
         if (themeColorSwatch)
@@ -445,6 +641,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const cloudNameInput = document.getElementById("cloudinaryCloudName");
   const cloudPresetInput = document.getElementById("cloudinaryPreset");
 
+  makeRichEditable(formDescInput);
+  makeRichEditable(document.getElementById("editDescription"));
+
   // Action buttons & sections
   const libraryContainer = document.getElementById("formsLibraryList");
   const builderSection = document.getElementById("builder");
@@ -453,12 +652,24 @@ document.addEventListener("DOMContentLoaded", () => {
   const refreshLibraryBtn = document.getElementById("refreshLibraryBtn");
   const saveToLibraryBtn = document.getElementById("saveToLibraryBtn");
 
+  // Bulk actions for Forms Library & Responses
+  const libraryBulkToolbar = document.getElementById("libraryBulkToolbar");
+  const selectAllFormsCheckbox = document.getElementById("selectAllFormsCheckbox");
+  const selectedFormsCountBadge = document.getElementById("selectedFormsCountBadge");
+  const bulkDeleteFormsBtn = document.getElementById("bulkDeleteFormsBtn");
+  const bulkDeleteFormsCount = document.getElementById("bulkDeleteFormsCount");
+  const cancelSelectFormsBtn = document.getElementById("cancelSelectFormsBtn");
+  const selectedFormSlugs = new Set();
+  const selectedResponseIds = new Set();
+
   // Media & Assets
   const manageLogoBtn = document.getElementById("manageLogoBtn");
   const logoUploadSection = document.getElementById("logoUploadSection");
   const logoLightUpload = document.getElementById("logoLightUpload");
   const logoDarkUpload = document.getElementById("logoDarkUpload");
   const removeLogosBtn = document.getElementById("removeLogosBtn");
+  const removeLogoLightBtn = document.getElementById("removeLogoLightBtn");
+  const removeLogoDarkBtn = document.getElementById("removeLogoDarkBtn");
   const bannerUpload = document.getElementById("bannerUpload");
   const removeBannerBtn = document.getElementById("removeBanner");
 
@@ -476,6 +687,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const editLabel = document.getElementById("editLabel");
   const editType = document.getElementById("editType");
   const editRequired = document.getElementById("editRequired");
+  const editGoToSection = document.getElementById("editGoToSection");
   const editLinkUrl = document.getElementById("editLinkUrl");
   const linkUrlContainer = document.getElementById("linkUrlContainer");
   const optionsContainer = document.getElementById("optionsContainer");
@@ -518,6 +730,20 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       debouncedSaveDraft();
     });
+
+    // Theme preset chips
+    document.querySelectorAll(".theme-color-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const color = chip.getAttribute("data-color");
+        if (!color) return;
+        currentDesign.themeColor = color;
+        if (colorValueInput) colorValueInput.value = color;
+        if (colorPicker) colorPicker.value = color;
+        if (themeColorSwatch) themeColorSwatch.style.background = color;
+        debouncedSaveDraft();
+        updatePreview();
+      });
+    });
   }
 
   // Sync form title
@@ -537,10 +763,30 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Sync form description
   if (formDescInput) {
-    formDescInput.addEventListener("input", (e) => {
-      currentDesign.formDescription = e.target.value;
+    formDescInput.addEventListener("input", () => {
+      currentDesign.formDescription = getRichValue(formDescInput);
       debouncedSaveDraft();
+      updatePreview();
     });
+    attachFormatKeyboardShortcuts(formDescInput);
+  }
+
+  const formDescToolbar = document.getElementById("formDescToolbar");
+  if (formDescToolbar && formDescInput) {
+    setupRichTextToolbar(formDescToolbar, formDescInput, () => {
+      currentDesign.formDescription = getRichValue(formDescInput);
+      debouncedSaveDraft();
+      updatePreview();
+    });
+  }
+
+  const editDescToolbar = document.getElementById("editDescToolbar");
+  const editDescTextarea = document.getElementById("editDescription");
+  if (editDescToolbar && editDescTextarea) {
+    setupRichTextToolbar(editDescToolbar, editDescTextarea, () => {
+      updatePreview();
+    });
+    attachFormatKeyboardShortcuts(editDescTextarea);
   }
 
   // Sync response limit
@@ -549,51 +795,179 @@ document.addEventListener("DOMContentLoaded", () => {
       currentDesign.responseLimit = e.target.value
         ? parseInt(e.target.value)
         : null;
-      markUnsavedChanges();
+      debouncedSaveDraft();
     });
   }
 
-  // Sync closing date
-  if (closingDateInput) {
-    closingDateInput.addEventListener("input", (e) => {
-      currentDesign.closingDate = e.target.value || null;
-      markUnsavedChanges();
+  // --- CLOSING DATE & TIME PICKER CONTROLLER ---
+  let closingDatePickerInstance = null;
+
+  function initClosingDatePicker() {
+    const closingDateInput = document.getElementById("closingDateInput");
+    const clearBtn = document.getElementById("clearClosingDateBtn");
+    if (!closingDateInput) return;
+
+    if (window.flatpickr) {
+      try {
+        closingDatePickerInstance = flatpickr(closingDateInput, {
+          enableTime: true,
+          dateFormat: "Y-m-dTH:i",
+          altInput: true,
+          altFormat: "F j, Y at h:i K",
+          time_24hr: false,
+          defaultDate: currentDesign.closingDate || null,
+          onChange: (selectedDates, dateStr) => {
+            currentDesign.closingDate = dateStr || null;
+            updateClearClosingDateBtnVisibility();
+            debouncedSaveDraft();
+          },
+        });
+      } catch (err) {
+        console.warn("Flatpickr init fallback to native datetime-local:", err);
+      }
+    }
+
+    if (!closingDatePickerInstance) {
+      closingDateInput.type = "datetime-local";
+      closingDateInput.addEventListener("input", (e) => {
+        currentDesign.closingDate = e.target.value || null;
+        updateClearClosingDateBtnVisibility();
+        debouncedSaveDraft();
+      });
+    }
+
+    // Trigger icon click
+    const trigger = document.getElementById("closingDatePickerTrigger");
+    if (trigger) {
+      trigger.onclick = () => {
+        if (closingDatePickerInstance) {
+          closingDatePickerInstance.open();
+        } else {
+          closingDateInput.focus();
+          if (typeof closingDateInput.showPicker === "function") closingDateInput.showPicker();
+        }
+      };
+    }
+
+    // Quick presets
+    document.querySelectorAll(".date-preset-btn[data-preset]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        const preset = btn.dataset.preset;
+        const now = new Date();
+        let targetDate = new Date();
+
+        if (preset === "24h") {
+          targetDate.setHours(now.getHours() + 24);
+        } else if (preset === "3d") {
+          targetDate.setDate(now.getDate() + 3);
+          targetDate.setHours(23, 59, 0, 0);
+        } else if (preset === "1w") {
+          targetDate.setDate(now.getDate() + 7);
+          targetDate.setHours(23, 59, 0, 0);
+        } else if (preset === "endMonth") {
+          targetDate = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 0, 0);
+        }
+
+        const pad = (n) => String(n).padStart(2, "0");
+        const formatted = `${targetDate.getFullYear()}-${pad(targetDate.getMonth() + 1)}-${pad(targetDate.getDate())}T${pad(targetDate.getHours())}:${pad(targetDate.getMinutes())}`;
+        setClosingDateValue(formatted);
+      };
     });
+
+    if (clearBtn) {
+      clearBtn.onclick = (e) => {
+        e.preventDefault();
+        setClosingDateValue(null);
+      };
+    }
+
+    updateClearClosingDateBtnVisibility();
+  }
+
+  function setClosingDateValue(val) {
+    currentDesign.closingDate = val || null;
+    const closingDateInput = document.getElementById("closingDateInput");
+    if (closingDatePickerInstance) {
+      if (val) {
+        closingDatePickerInstance.setDate(val, false);
+      } else {
+        closingDatePickerInstance.clear();
+      }
+    } else if (closingDateInput) {
+      closingDateInput.value = val || "";
+    }
+    updateClearClosingDateBtnVisibility();
+  }
+
+  function updateClearClosingDateBtnVisibility() {
+    const clearBtn = document.getElementById("clearClosingDateBtn");
+    if (clearBtn) {
+      clearBtn.style.display = currentDesign.closingDate ? "inline-flex" : "none";
+    }
+  }
+
+  initClosingDatePicker();
+
+  function updateProtectionVisibility() {
+    const protectionSection = document.getElementById(
+      "multipleResponseProtectionSection",
+    );
+    const allowMultipleInput = document.getElementById(
+      "allowMultipleResponsesInput",
+    );
+    if (protectionSection && allowMultipleInput) {
+      // When multiple responses is allowed (checked), no duplicate protection is needed -> hide section.
+      // When multiple responses is disabled (!checked), prompt for duplicate protection method -> show section.
+      protectionSection.style.display = allowMultipleInput.checked
+        ? "none"
+        : "block";
+    }
   }
 
   // Sync allow multiple responses
   if (allowMultipleResponsesInput) {
     allowMultipleResponsesInput.addEventListener("change", (e) => {
       currentDesign.allowMultipleResponses = e.target.checked;
+      updateProtectionVisibility();
     });
   }
+  updateProtectionVisibility();
 
-  // Cloudinary config listeners
-
-  if (cloudNameInput) {
-    cloudNameInput.addEventListener("input", (e) => {
-      if (!currentDesign.cloudinary)
-        currentDesign.cloudinary = {
-          cloudName: "dc9dkwuhy",
-          preset: "ml_default",
-        };
-      currentDesign.cloudinary.cloudName = e.target.value.trim();
-    });
+  // Sync multiple response protection
+  function setProtectionRadio(mode) {
+    const targetMode = mode === "ip" ? "ip" : "standard";
+    const std = document.getElementById("protectionStandard");
+    const ip = document.getElementById("protectionIp");
+    if (targetMode === "ip") {
+      if (ip) ip.checked = true;
+    } else {
+      if (std) std.checked = true;
+    }
   }
 
-  if (cloudPresetInput) {
-    cloudPresetInput.addEventListener("input", (e) => {
-      if (!currentDesign.cloudinary)
-        currentDesign.cloudinary = {
-          cloudName: "dc9dkwuhy",
-          preset: "ml_default",
-        };
-      currentDesign.cloudinary.preset = e.target.value.trim();
-    });
+  function getSelectedProtectionRadio() {
+    const ip = document.getElementById("protectionIp");
+    if (ip && ip.checked) return "ip";
+    return "standard";
   }
+
+  const protectionRadios = document.querySelectorAll(
+    'input[name="multipleResponseProtection"]',
+  );
+  protectionRadios.forEach((radio) => {
+    radio.addEventListener("change", (e) => {
+      if (e.target.value === "strong") {
+        setProtectionRadio(currentDesign.multipleResponseProtection || "standard");
+        return;
+      }
+      currentDesign.multipleResponseProtection = e.target.value;
+    });
+  });
 
   // Image Upload (Sidebar)
   let editingFieldIndex = null; // Track which field we are editing
+  let insertFieldIndex = null; // Track target insertion index for specific section
 
   if (editImageUpload) {
     editImageUpload.addEventListener("change", async (e) => {
@@ -763,7 +1137,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const addFormBtn = document.getElementById("addFormBtn");
     if (addFormBtn) {
-      addFormBtn.style.display = tabId === "library" ? "block" : "none";
+      addFormBtn.style.display = tabId === "library" ? "inline-flex" : "none";
+    }
+    const browseTemplatesBtn = document.getElementById("browseTemplatesBtn");
+    if (browseTemplatesBtn) {
+      browseTemplatesBtn.style.display = tabId === "library" ? "inline-flex" : "none";
     }
 
     console.log(`Switched to tab: ${tabId}`);
@@ -775,24 +1153,39 @@ document.addEventListener("DOMContentLoaded", () => {
     libraryContainer.innerHTML = "";
 
     if (backendForms.length === 0) {
+      selectedFormSlugs.clear();
+      updateFormsBulkToolbar();
       libraryContainer.innerHTML =
         '<p class="text-secondary" style="grid-column: 1/-1; text-align:center; padding: 40px;">No forms found. Create your first one!</p>';
       return;
     }
 
+    // Clear any selections that no longer exist
+    const validSlugs = new Set(backendForms.map((f) => f.slug));
+    selectedFormSlugs.forEach((slug) => {
+      if (!validSlugs.has(slug)) selectedFormSlugs.delete(slug);
+    });
+
     backendForms.forEach((form) => {
       const card = document.createElement("div");
       card.className = "target-card";
+      card.dataset.id = form.id;
+      card.dataset.slug = form.slug;
       const isOpen = form.status !== "closed";
+      const isSelected = selectedFormSlugs.has(form.slug);
+      if (isSelected) card.classList.add("selected");
 
       const safeName = escapeHtml(form.name || "Untitled");
       const safeSlug = escapeHtml(form.slug);
 
       card.innerHTML = `
                 <div class="target-card-header">
-                    <h3>${safeName}</h3>
+                    <div class="target-card-title-wrap">
+                        <input type="checkbox" class="form-select-checkbox" data-slug="${safeSlug}" ${isSelected ? "checked" : ""} title="Select form">
+                        <h3 title="${safeName}">${safeName}</h3>
+                    </div>
                     <span class="status-badge ${isOpen ? "status-open" : "status-closed"}">
-                        ${isOpen ? "Accepting Responses" : "Closed"}
+                        ${isOpen ? "Live" : "Closed"}
                     </span>
                 </div>
                 <div class="target-card-info">
@@ -815,6 +1208,23 @@ document.addEventListener("DOMContentLoaded", () => {
       libraryContainer.appendChild(card);
     });
 
+    // Checkbox selection listeners
+    document.querySelectorAll(".form-select-checkbox").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        e.stopPropagation();
+        const slug = cb.dataset.slug;
+        const card = cb.closest(".target-card");
+        if (cb.checked) {
+          selectedFormSlugs.add(slug);
+          if (card) card.classList.add("selected");
+        } else {
+          selectedFormSlugs.delete(slug);
+          if (card) card.classList.remove("selected");
+        }
+        updateFormsBulkToolbar();
+      });
+    });
+
     document.querySelectorAll(".edit-form-btn").forEach(
       (btn) =>
         (btn.onclick = () => {
@@ -828,6 +1238,133 @@ document.addEventListener("DOMContentLoaded", () => {
     document
       .querySelectorAll(".delete-form-btn")
       .forEach((btn) => (btn.onclick = () => deleteForm(btn.dataset.id)));
+
+    updateFormsBulkToolbar();
+  }
+
+  function updateFormsBulkToolbar() {
+    const toolbar = document.getElementById("libraryBulkToolbar");
+    const countBadge = document.getElementById("selectedFormsCountBadge");
+    const bulkDeleteBtn = document.getElementById("bulkDeleteFormsBtn");
+    const bulkDeleteCount = document.getElementById("bulkDeleteFormsCount");
+    const selectAllCb = document.getElementById("selectAllFormsCheckbox");
+
+    if (!toolbar) return;
+
+    const count = selectedFormSlugs.size;
+    const total = backendForms ? backendForms.length : 0;
+
+    if (count > 0) {
+      toolbar.style.display = "flex";
+      if (countBadge) countBadge.textContent = `${count} selected`;
+      if (bulkDeleteCount) bulkDeleteCount.textContent = count;
+      if (bulkDeleteBtn) bulkDeleteBtn.disabled = false;
+
+      if (selectAllCb) {
+        if (count === total && total > 0) {
+          selectAllCb.checked = true;
+          selectAllCb.indeterminate = false;
+        } else {
+          selectAllCb.checked = false;
+          selectAllCb.indeterminate = true;
+        }
+      }
+    } else {
+      toolbar.style.display = "none";
+      if (selectAllCb) {
+        selectAllCb.checked = false;
+        selectAllCb.indeterminate = false;
+      }
+    }
+  }
+
+  function initFormsBulkToolbar() {
+    const selectAllCb = document.getElementById("selectAllFormsCheckbox");
+    const cancelBtn = document.getElementById("cancelSelectFormsBtn");
+    const bulkDeleteBtn = document.getElementById("bulkDeleteFormsBtn");
+
+    if (selectAllCb) {
+      selectAllCb.addEventListener("change", (e) => {
+        const checked = e.target.checked;
+        if (checked) {
+          backendForms.forEach((f) => selectedFormSlugs.add(f.slug));
+        } else {
+          selectedFormSlugs.clear();
+        }
+
+        document.querySelectorAll("#formsLibraryList .target-card").forEach((card) => {
+          const cb = card.querySelector(".form-select-checkbox");
+          if (cb) cb.checked = checked;
+          if (checked) card.classList.add("selected");
+          else card.classList.remove("selected");
+        });
+
+        updateFormsBulkToolbar();
+      });
+    }
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => {
+        selectedFormSlugs.clear();
+        document.querySelectorAll("#formsLibraryList .target-card").forEach((card) => {
+          const cb = card.querySelector(".form-select-checkbox");
+          if (cb) cb.checked = false;
+          card.classList.remove("selected");
+        });
+        updateFormsBulkToolbar();
+      });
+    }
+
+    if (bulkDeleteBtn) {
+      bulkDeleteBtn.addEventListener("click", () => bulkDeleteForms());
+    }
+  }
+
+  async function bulkDeleteForms() {
+    const slugs = Array.from(selectedFormSlugs);
+    if (slugs.length === 0) return;
+
+    const selectedForms = backendForms.filter((f) => slugs.includes(f.slug));
+    const formNames = selectedForms.map((f) => `"${f.name || f.slug}"`);
+    let previewText = formNames.slice(0, 3).join(", ");
+    if (formNames.length > 3) {
+      previewText += ` and ${formNames.length - 3} more`;
+    }
+
+    const confirmMsg = `Are you sure you want to permanently delete ${slugs.length} selected form(s) (${previewText})?\n\nAll associated responses will also be permanently deleted. This action cannot be undone.`;
+
+    if (!(await CustomDialog.confirm(confirmMsg))) return;
+
+    const btn = document.getElementById("bulkDeleteFormsBtn");
+    const originalHtml = btn ? btn.innerHTML : "";
+
+    try {
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Deleting (${slugs.length})...`;
+      }
+
+      const res = await axios(API_BASE + "/api/forms/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        data: JSON.stringify({ slugs }),
+      });
+
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`Failed to delete forms: ${res.status}`);
+      }
+
+      selectedFormSlugs.clear();
+      await loadFormsFromBackend();
+    } catch (err) {
+      console.error("Bulk delete failed:", err);
+      alert(`Failed to delete forms: ${err.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
+      }
+    }
   }
 
   function escapeHtml(text) {
@@ -837,6 +1374,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Library
+  initFormsBulkToolbar();
   if (refreshLibraryBtn) {
     refreshLibraryBtn.addEventListener("click", () => loadFormsFromBackend());
   }
@@ -860,6 +1398,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       backendForms = res.data;
       renderLibrary();
+      loadUserQuota();
     } catch (err) {
       console.error("Could not load forms from backend:", err);
 
@@ -943,6 +1482,7 @@ document.addEventListener("DOMContentLoaded", () => {
         throw new Error(`Failed to delete: ${res.status}`);
       }
 
+      selectedFormSlugs.delete(form.slug);
       await loadFormsFromBackend();
     } catch (err) {
       console.error("Delete failed:", err);
@@ -979,16 +1519,11 @@ document.addEventListener("DOMContentLoaded", () => {
       responseLimit: null,
       closingDate: null,
       allowMultipleResponses: true,
+      multipleResponseProtection: "standard",
       webTitle: "",
-      cloudinary: {
-        cloudName: "dc9dkwuhy",
-        preset: "ml_default",
-      },
     };
 
     // Update UI - Form Design
-    document.getElementById("cloudinaryCloudName").value = "dc9dkwuhy";
-    document.getElementById("cloudinaryPreset").value = "ml_default";
     const themePicker = document.getElementById("themeColorPicker");
     if (themePicker) {
       try {
@@ -1004,45 +1539,15 @@ document.addEventListener("DOMContentLoaded", () => {
     if (formDescInput) formDescInput.value = currentDesign.formDescription;
     document.getElementById("formDescInput").value = "";
     document.getElementById("responseLimitInput").value = "";
-    document.getElementById("closingDateInput").value = "";
+    setClosingDateValue(null);
     const amr = document.getElementById("allowMultipleResponsesInput");
     if (amr) amr.checked = true;
+    setProtectionRadio("standard");
+    updateProtectionVisibility();
 
     // Clear file inputs
-    const bannerUpload = document.getElementById("bannerUpload");
-    const logoLightUpload = document.getElementById("logoLightUpload");
-    const logoDarkUpload = document.getElementById("logoDarkUpload");
-    if (bannerUpload) {
-      bannerUpload.value = "";
-      const bannerUploadLabel = document.getElementById("bannerUploadLabel");
-      if (bannerUploadLabel) {
-        bannerUploadLabel.querySelector(".file-name").textContent =
-          "Click to upload banner";
-        bannerUploadLabel.classList.remove("has-file");
-      }
-    }
-    if (logoLightUpload) {
-      logoLightUpload.value = "";
-      const logoLightUploadLabel = document.getElementById(
-        "logoLightUploadLabel",
-      );
-      if (logoLightUploadLabel) {
-        logoLightUploadLabel.querySelector(".file-name").textContent =
-          "Click to upload light logo";
-        logoLightUploadLabel.classList.remove("has-file");
-      }
-    }
-    if (logoDarkUpload) {
-      logoDarkUpload.value = "";
-      const logoDarkUploadLabel = document.getElementById(
-        "logoDarkUploadLabel",
-      );
-      if (logoDarkUploadLabel) {
-        logoDarkUploadLabel.querySelector(".file-name").textContent =
-          "Click to upload dark logo";
-        logoDarkUploadLabel.classList.remove("has-file");
-      }
-    }
+    // Clear asset uploads and sync previews
+    syncAssetPreviews();
 
     // Clear fields list
     renderFieldBuilder(); // Changed from renderFieldsList() to renderFieldBuilder() to match existing function name
@@ -1057,12 +1562,8 @@ document.addEventListener("DOMContentLoaded", () => {
     document
       .querySelectorAll(".tab-pane")
       .forEach((pane) => pane.classList.remove("active"));
-
-    const builderTab = document.querySelector('.nav-item[data-tab="builder"]');
-    const builderPane = document.getElementById("builder");
-
-    if (builderTab) builderTab.classList.add("active");
-    if (builderPane) builderPane.classList.add("active");
+    // Switch tab to builder
+    switchTab("builder");
 
     console.log("Add Form: Mode set to CREATE");
   });
@@ -1073,10 +1574,11 @@ document.addEventListener("DOMContentLoaded", () => {
     currentFormId = form.id;
     currentFormSlug = form.slug;
     currentFields = form.config || form.fields || [];
-    currentDesign = form.design || {
-      ...currentDesign,
-      formTitle: form.title || form.name || "Untitled Form",
-      formDescription: form.description || "",
+    const resolvedDesc = form.description || form.design?.formDescription || "";
+    currentDesign = {
+      ...(form.design || currentDesign),
+      formTitle: form.design?.formTitle || form.title || form.name || "Untitled Form",
+      formDescription: resolvedDesc,
     };
 
     // Handle legacy top-level props if design is missing
@@ -1092,8 +1594,10 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("formTitleInput").value =
         currentDesign.formTitle || "";
     if (document.getElementById("formDescInput"))
-      document.getElementById("formDescInput").value =
-        currentDesign.formDescription || "";
+      setRichValue(
+        document.getElementById("formDescInput"),
+        currentDesign.formDescription || "",
+      );
     if (document.getElementById("webTitleInput"))
       document.getElementById("webTitleInput").value =
         currentDesign.webTitle || "";
@@ -1101,9 +1605,7 @@ document.addEventListener("DOMContentLoaded", () => {
       document.getElementById("responseLimitInput").value =
         currentDesign.responseLimit || "";
     
-    if (document.getElementById("closingDateInput"))
-      document.getElementById("closingDateInput").value =
-        currentDesign.closingDate || "";
+    setClosingDateValue(currentDesign.closingDate || null);
 
     const allowMultipleInput = document.getElementById(
       "allowMultipleResponsesInput",
@@ -1111,6 +1613,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (allowMultipleInput)
       allowMultipleInput.checked =
         currentDesign.allowMultipleResponses !== false;
+
+    setProtectionRadio(currentDesign.multipleResponseProtection || "standard");
+    updateProtectionVisibility();
 
     const colorPicker = document.getElementById("themeColorPicker");
     const colorValue = document.getElementById("colorValue");
@@ -1120,15 +1625,8 @@ document.addEventListener("DOMContentLoaded", () => {
         colorValue.innerText = currentDesign.themeColor || "#db4437";
     }
 
-    // Sync Cloudinary UI
-    if (document.getElementById("cloudinaryCloudName"))
-      document.getElementById("cloudinaryCloudName").value =
-        currentDesign.cloudinary?.cloudName || "";
-    if (document.getElementById("cloudinaryPreset"))
-      document.getElementById("cloudinaryPreset").value =
-        currentDesign.cloudinary?.preset || "";
-
     renderFieldBuilder();
+    syncAssetPreviews();
     updatePreview();
     showFormTabs();
     switchTab("builder");
@@ -1140,267 +1638,619 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // --- FIELD BUILDER ---
 
+  function buildDestinationOptionsHtml() {
+    let html = `<option value="continue">Continue to next section</option>`;
+
+    // Section 1
+    const sec1Title = currentDesign && currentDesign.formTitle ? currentDesign.formTitle.trim() : "";
+    const sec1Label = sec1Title ? (sec1Title.length > 25 ? sec1Title.substring(0, 25) + "..." : sec1Title) : "Untitled";
+    html += `<option value="section1">Go to Section 1 (${sec1Label})</option>`;
+
+    // Subsequent sections
+    let optCounter = 2;
+    currentFields.forEach((f) => {
+      if (f.type === "section_break") {
+        let lbl = f.label ? f.label.trim() : "";
+        if (!lbl) lbl = "Untitled Section";
+        if (lbl.length > 25) lbl = lbl.substring(0, 25) + "...";
+        html += `<option value="${f.id}">Go to Section ${optCounter} (${lbl})</option>`;
+        optCounter++;
+      }
+    });
+
+    html += `<option value="submit">Submit Form</option>`;
+    html += `<option value="exit">Exit Form (Custom Message)</option>`;
+    return html;
+  }
+
+  function clearDropIndicators() {
+    document.querySelectorAll(".field-item, .section-header-card, .empty-section-hint").forEach((item) => {
+      item.classList.remove("drag-over", "drop-indicator-top", "drop-indicator-bottom");
+    });
+  }
+
+  function moveField(fromIndex, targetIndex, insertAfter = false) {
+    if (isNaN(fromIndex) || isNaN(targetIndex) || fromIndex < 0 || fromIndex >= currentFields.length) return;
+
+    let finalTarget = insertAfter ? targetIndex + 1 : targetIndex;
+    if (fromIndex < finalTarget) {
+      finalTarget--;
+    }
+
+    if (fromIndex === finalTarget) return;
+
+    const [moved] = currentFields.splice(fromIndex, 1);
+    finalTarget = Math.max(0, Math.min(currentFields.length, finalTarget));
+    currentFields.splice(finalTarget, 0, moved);
+
+    cleanInvalidBranching();
+    renderFieldBuilder();
+    updatePreview();
+    debouncedSaveDraft();
+  }
+
+  function attachDragEvents(el, index) {
+    el.addEventListener("dragstart", (e) => {
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", index);
+      window.__draggedFieldIdx = index;
+      setTimeout(() => el.classList.add("dragging"), 0);
+    });
+
+    el.addEventListener("dragend", () => {
+      el.classList.remove("dragging");
+      window.__draggedFieldIdx = null;
+      clearDropIndicators();
+    });
+
+    el.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+
+      const fromIndex = window.__draggedFieldIdx !== undefined && window.__draggedFieldIdx !== null
+        ? window.__draggedFieldIdx
+        : parseInt(e.dataTransfer.getData("text/plain"), 10);
+
+      clearDropIndicators();
+
+      if (el.classList.contains("empty-section-hint")) {
+        el.classList.add("drag-over");
+        return;
+      }
+
+      if (el.classList.contains("section-header-card")) {
+        el.classList.add("drag-over");
+        return;
+      }
+
+      if (fromIndex === index) return;
+
+      const rect = el.getBoundingClientRect();
+      const isBottom = e.clientY > rect.top + rect.height / 2;
+      if (isBottom) {
+        el.classList.add("drop-indicator-bottom");
+      } else {
+        el.classList.add("drop-indicator-top");
+      }
+    });
+
+    el.addEventListener("dragleave", (e) => {
+      if (!el.contains(e.relatedTarget)) {
+        el.classList.remove("drag-over", "drop-indicator-top", "drop-indicator-bottom");
+      }
+    });
+
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const fromIndex = window.__draggedFieldIdx !== undefined && window.__draggedFieldIdx !== null
+        ? window.__draggedFieldIdx
+        : parseInt(e.dataTransfer.getData("text/plain"), 10);
+      clearDropIndicators();
+
+      if (isNaN(fromIndex)) return;
+
+      if (el.classList.contains("empty-section-hint")) {
+        const insertIdx = parseInt(el.dataset.insertIndex, 10);
+        moveField(fromIndex, isNaN(insertIdx) ? 0 : insertIdx, false);
+        return;
+      }
+
+      if (el.classList.contains("section-root")) {
+        // Drop on Section 1 header -> place at very top of Section 1
+        moveField(fromIndex, 0, false);
+        return;
+      }
+
+      if (el.classList.contains("section-header-card")) {
+        // Drop on Section N header -> place at first question of Section N
+        moveField(fromIndex, index + 1, false);
+        return;
+      }
+
+      if (fromIndex === index) return;
+
+      const rect = el.getBoundingClientRect();
+      const isBottom = e.clientY > rect.top + rect.height / 2;
+      moveField(fromIndex, index, isBottom);
+    });
+  }
+
+  function attachTouchDragEvents(cardEl, handleEl, index) {
+    if (!handleEl || !cardEl) return;
+
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let isDragging = false;
+    let ghostEl = null;
+    let currentTarget = null;
+    let isTargetBottom = false;
+
+    handleEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        touchStartX = touch.clientX;
+        touchStartY = touch.clientY;
+        isDragging = false;
+      },
+      { passive: true }
+    );
+
+    handleEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        const distX = Math.abs(touch.clientX - touchStartX);
+        const distY = Math.abs(touch.clientY - touchStartY);
+
+        if (!isDragging && (distY > 6 || distX > 6)) {
+          isDragging = true;
+          cardEl.classList.add("dragging");
+
+          ghostEl = cardEl.cloneNode(true);
+          ghostEl.className = "drag-touch-ghost";
+          ghostEl.style.width = `${Math.min(cardEl.offsetWidth, window.innerWidth - 32)}px`;
+          ghostEl.style.left = `${touch.clientX}px`;
+          ghostEl.style.top = `${touch.clientY}px`;
+          document.body.appendChild(ghostEl);
+        }
+
+        if (isDragging) {
+          e.preventDefault();
+
+          if (ghostEl) {
+            ghostEl.style.left = `${touch.clientX}px`;
+            ghostEl.style.top = `${touch.clientY}px`;
+          }
+
+          if (ghostEl) ghostEl.style.display = "none";
+          const elUnder = document.elementFromPoint(touch.clientX, touch.clientY);
+          if (ghostEl) ghostEl.style.display = "";
+
+          clearDropIndicators();
+          currentTarget = null;
+
+          if (elUnder) {
+            const targetEl = elUnder.closest(".field-item, .section-header-card, .empty-section-hint");
+            if (targetEl && targetEl !== cardEl) {
+              currentTarget = targetEl;
+              if (targetEl.classList.contains("empty-section-hint") || targetEl.classList.contains("section-header-card")) {
+                targetEl.classList.add("drag-over");
+              } else {
+                const rect = targetEl.getBoundingClientRect();
+                isTargetBottom = touch.clientY > rect.top + rect.height / 2;
+                if (isTargetBottom) {
+                  targetEl.classList.add("drop-indicator-bottom");
+                } else {
+                  targetEl.classList.add("drop-indicator-top");
+                }
+              }
+            }
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    const finishTouchDrag = () => {
+      if (!isDragging) return;
+      isDragging = false;
+      cardEl.classList.remove("dragging");
+
+      if (ghostEl && ghostEl.parentNode) {
+        ghostEl.parentNode.removeChild(ghostEl);
+      }
+      ghostEl = null;
+
+      if (currentTarget) {
+        if (currentTarget.classList.contains("empty-section-hint")) {
+          const insertIdx = parseInt(currentTarget.dataset.insertIndex, 10);
+          moveField(index, isNaN(insertIdx) ? 0 : insertIdx, false);
+        } else if (currentTarget.classList.contains("section-root")) {
+          moveField(index, 0, false);
+        } else if (currentTarget.classList.contains("section-header-card")) {
+          const secIdx = parseInt(currentTarget.dataset.index, 10);
+          moveField(index, isNaN(secIdx) ? 0 : secIdx + 1, false);
+        } else if (currentTarget.classList.contains("field-item")) {
+          const targetIdx = parseInt(currentTarget.dataset.index, 10);
+          if (!isNaN(targetIdx)) {
+            moveField(index, targetIdx, isTargetBottom);
+          }
+        }
+      }
+
+      currentTarget = null;
+      clearDropIndicators();
+    };
+
+    handleEl.addEventListener("touchend", finishTouchDrag);
+    handleEl.addEventListener("touchcancel", finishTouchDrag);
+  }
+
+  function createAfterSectionConnector(targetSectionBreak, secNum) {
+    const connector = document.createElement("div");
+    connector.className = "after-section-connector";
+
+    const secId = targetSectionBreak ? targetSectionBreak.id : "section1";
+    const currentVal = targetSectionBreak
+      ? targetSectionBreak.goto || "continue"
+      : currentDesign.section1Goto || "continue";
+
+    connector.innerHTML = `
+      <div class="after-section-label">
+        <div class="after-section-icon">
+          <i class="fa-solid fa-arrow-down"></i>
+        </div>
+        <span>After Section ${secNum}</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; flex: 1; max-width: 420px; min-width: 240px; align-items: flex-end;">
+        <select class="after-section-select" data-section-id="${secId}">
+          ${buildDestinationOptionsHtml()}
+        </select>
+        <input type="text" class="exit-message-input" placeholder="Enter custom exit message..." style="display:none; height: 34px; padding: 0 12px; border-radius: 6px; border: 1px dashed var(--primary); font-size: 0.85rem; background: rgba(37,99,235,0.05); color: var(--text-main); width: 100%; box-sizing: border-box;">
+      </div>
+    `;
+
+    const sel = connector.querySelector("select");
+    const exitInput = connector.querySelector(".exit-message-input");
+
+    if (currentVal.startsWith("exit:")) {
+      sel.value = "exit";
+      exitInput.style.display = "block";
+      exitInput.value = currentVal.substring(5);
+    } else {
+      sel.value = currentVal;
+    }
+
+    sel.onchange = (e) => {
+      const val = e.target.value;
+      if (val === "exit") {
+        exitInput.style.display = "block";
+        exitInput.focus();
+        const exitMsg = exitInput.value.trim() || "You do not meet the criteria for this form.";
+        if (targetSectionBreak) {
+          targetSectionBreak.goto = "exit:" + exitMsg;
+        } else {
+          currentDesign.section1Goto = "exit:" + exitMsg;
+        }
+      } else {
+        exitInput.style.display = "none";
+        if (targetSectionBreak) {
+          targetSectionBreak.goto = val;
+        } else {
+          currentDesign.section1Goto = val;
+        }
+      }
+      debouncedSaveDraft();
+    };
+
+    exitInput.oninput = () => {
+      const msg = exitInput.value.trim() || "You do not meet the criteria for this form.";
+      if (targetSectionBreak) {
+        targetSectionBreak.goto = "exit:" + msg;
+      } else {
+        currentDesign.section1Goto = "exit:" + msg;
+      }
+      debouncedSaveDraft();
+    };
+
+    return connector;
+  }
+
+  function createFieldItemElement(field, index) {
+    const fieldItem = document.createElement("div");
+    fieldItem.className = "field-item";
+    fieldItem.setAttribute("draggable", "true");
+    fieldItem.dataset.index = index;
+
+    let previewHtml = "";
+    if (field.type === "image" && field.mediaUrl) {
+      previewHtml = `<img src="${field.mediaUrl}" style="height:40px; border-radius:4px; margin-right:12px; object-fit:cover; border:1px solid var(--border);">`;
+    }
+
+    const hasOptionBranching = Boolean(
+      field.goToSection ||
+      (field.options && field.options.some((o) => typeof o === "object" && o.goto && o.goto !== "continue"))
+    );
+    const hasScaleBranching = Boolean(
+      field.scaleBranching && Object.values(field.scaleBranching).some((v) => v && v !== "continue")
+    );
+
+    let badgesHtml = "";
+    if (field.required) {
+      badgesHtml += `<span style="color: var(--danger); font-size:0.8rem; font-weight:600;">* Required</span>`;
+    }
+    if (hasOptionBranching || hasScaleBranching) {
+      badgesHtml += `<span style="display:inline-flex; align-items:center; gap:4px; font-size:0.75rem; color:var(--primary); background:rgba(37,99,235,0.08); padding:2px 8px; border-radius:4px; font-weight:600;"><i class="fa-solid fa-code-branch"></i> Section Navigation</span>`;
+    }
+
+    fieldItem.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div style="display:flex; align-items:center; gap:10px; width: 100%;">
+          <span class="drag-handle" title="Drag to reorder" style="
+            cursor: grab;
+            color: var(--text-muted, #9ca3af);
+            font-size: 1rem;
+            padding: 4px 6px;
+            border-radius: 4px;
+            flex-shrink: 0;
+            transition: color 0.15s;
+            user-select: none;
+          ">
+            <i class="fa-solid fa-grip-vertical"></i>
+          </span>
+          ${previewHtml}
+          <div style="flex-grow: 1;">
+            <strong style="color: var(--primary); font-size:0.82rem; letter-spacing:0.5px;">${field.type.toUpperCase()}</strong>
+            <div style="margin-top:2px; color: var(--text-main); font-weight: 600; font-size: 0.95rem;">${field.label || "Untitled Field"}</div>
+            ${field.description ? `<div style="margin-top:3px; color: var(--text-muted); font-size: 0.82rem; line-height:1.4; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;">${parseFormattedText(field.description)}</div>` : ""}
+            <div style="display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:wrap;">${badgesHtml}</div>
+          </div>
+        </div>
+        <button class="remove-field" data-index="${index}" title="Delete field" style="color: var(--danger); border:none; background:none; cursor:pointer; padding:8px; border-radius:6px;">
+          <i class="fa-solid fa-trash"></i>
+        </button>
+      </div>
+    `;
+
+    // Click to edit (but not on handle or trash)
+    fieldItem.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!e.target.closest(".remove-field") && !e.target.closest(".drag-handle")) {
+        openSidebar(index);
+      }
+    });
+
+    const fieldHandle = fieldItem.querySelector(".drag-handle");
+    attachDragEvents(fieldItem, index);
+    if (fieldHandle) attachTouchDragEvents(fieldItem, fieldHandle, index);
+    return fieldItem;
+  }
+
+  function createSectionHeaderElement(field, index, secNum, totalSections) {
+    const card = document.createElement("div");
+    card.className = "section-header-card";
+    card.setAttribute("draggable", "true");
+    card.dataset.index = index;
+
+    card.innerHTML = `
+      <div class="section-card-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="drag-handle" title="Drag section to reorder" style="cursor: grab; color: var(--text-muted); font-size: 0.95rem; padding: 4px 6px; user-select: none;">
+            <i class="fa-solid fa-grip-vertical"></i>
+          </span>
+          <span class="section-badge">
+            <i class="fa-solid fa-layer-group"></i> Section ${secNum} of ${totalSections}
+          </span>
+        </div>
+        <div class="section-card-actions">
+          <button type="button" class="section-action-btn edit-section-btn" title="Edit Section">
+            <i class="fa-solid fa-pen"></i>
+          </button>
+          <button type="button" class="section-action-btn delete remove-field remove-section-btn" data-index="${index}" title="Delete Section">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </div>
+      </div>
+      <div class="section-title">${field.label || "Untitled Section"}</div>
+      ${field.description ? `<div class="section-desc">${parseFormattedText(field.description)}</div>` : ""}
+    `;
+
+    card.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!e.target.closest(".remove-field") && !e.target.closest(".drag-handle")) {
+        openSidebar(index);
+      }
+    });
+
+    const secHandle = card.querySelector(".drag-handle");
+    attachDragEvents(card, index);
+    if (secHandle) attachTouchDragEvents(card, secHandle, index);
+    return card;
+  }
+
+  function wireUpRemoveButtons() {
+    fieldList.querySelectorAll(".remove-field").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.dataset.index, 10);
+        if (isNaN(idx)) return;
+        const targetField = currentFields[idx];
+        const isSec = targetField && targetField.type === "section_break";
+        const confirmMsg = isSec
+          ? "Delete this section? Questions inside will remain in the form."
+          : "Delete this question?";
+
+        if (await CustomDialog.confirm(confirmMsg)) {
+          currentFields.splice(idx, 1);
+          cleanInvalidBranching();
+          renderFieldBuilder();
+          updatePreview();
+          debouncedSaveDraft();
+        }
+      };
+    });
+  }
+
+  function wireUpQuickAddButtons() {
+    fieldList.querySelectorAll(".quick-add-btn").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const insertIdx = parseInt(btn.dataset.insertIndex, 10);
+        openSidebar(null, isNaN(insertIdx) ? null : insertIdx);
+      };
+    });
+  }
+
   function renderFieldBuilder() {
     if (!fieldList) return;
     fieldList.innerHTML = "";
 
-    const sectionBreaks = currentFields.filter(
-      (f) => f.type === "section_break",
-    );
+    const sectionBreaks = currentFields.filter((f) => f.type === "section_break");
     const hasSections = sectionBreaks.length > 0;
 
-    let currentSectionBreak = null;
-    let sectionCounter = 1;
-
-    function renderAfterSectionDropdown(targetSectionBreak, secNum) {
-      // targetSectionBreak is null for Section 1, or the section_break object for subsequent sections
-      const block = document.createElement("div");
-      block.className = "after-section-block";
-      block.style.background = "var(--bg-body)";
-      block.style.padding = "12px 20px";
-      block.style.borderRadius = "8px";
-      block.style.marginTop = "4px";
-      block.style.marginBottom = "32px";
-      block.style.display = "flex";
-      block.style.flexWrap = "wrap";
-      block.style.gap = "16px";
-      block.style.justifyContent = "space-between";
-      block.style.alignItems = "center";
-      block.style.border = "1px dashed var(--border)";
-
-      let selectHtml = `<select class="after-section-select" data-section-id="${targetSectionBreak ? targetSectionBreak.id : "section1"}" style="padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border); font-size: 0.9rem; background: var(--bg-card); color: var(--text-main); font-weight: 500; width: 100%; cursor: pointer; transition: all 0.2s ease; outline: none;">`;
-
-      // Populate options
-      selectHtml += `<option value="continue">Continue to next section</option>`;
-      let optCounter = 2;
-      currentFields.forEach((f) => {
-        if (f.type === "section_break") {
-          let lbl = f.label || "Untitled";
-          if (lbl.length > 25) lbl = lbl.substring(0, 25) + "...";
-          selectHtml += `<option value="${f.id}">Go to Section ${optCounter} (${lbl})</option>`;
-          optCounter++;
-        }
-      });
-      selectHtml += `<option value="submit">Submit Form</option>`;
-      selectHtml += `<option value="exit">Exit Form (Custom Message)</option>`;
-      selectHtml += `</select>`;
-
-      block.innerHTML = `
-            <div style="display: flex; align-items: center; gap: 10px; flex-shrink: 0;">
-                <i class="fa-solid fa-route" style="color: var(--text-muted); font-size: 1.1rem;"></i>
-                <span style="font-weight: 600; font-size: 0.95rem; color: var(--text-main);">After section ${secNum}</span>
-            </div>
-            <div style="display: flex; flex-direction: column; gap: 8px; flex: 1; max-width: 400px; min-width: 250px;">
-                ${selectHtml}
-                <input type="text" class="exit-message-input" placeholder="Enter custom exit message..." style="display:none; height: 36px; padding: 0 12px; border-radius: 6px; border: 1px dashed var(--primary); font-size: 0.9rem; background: rgba(37,99,235,0.05); color: var(--text-main); width: 100%; box-sizing: border-box;">
-            </div>
+    if (!hasSections) {
+      if (currentFields.length === 0) {
+        // Friendly empty state for single-page form
+        const emptyState = document.createElement("div");
+        emptyState.className = "empty-state";
+        emptyState.style.padding = "48px 20px";
+        emptyState.innerHTML = `
+          <i class="fa-solid fa-clipboard-question empty-state-icon" style="font-size: 2.8rem; color: var(--primary); opacity: 0.6; margin-bottom: 12px; display: block;"></i>
+          <h3 style="font-size: 1.15rem; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">No questions added yet</h3>
+          <p style="font-size: 0.9rem; color: var(--text-muted); max-width: 380px; margin: 0 auto 18px;">Get started by adding questions or dividing your form into multi-step sections.</p>
+          <div style="display: flex; justify-content: center; align-items: center;">
+            <button type="button" class="btn btn-primary" id="emptyStateAddFieldBtn" style="display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 22px; font-size: 0.92rem; font-weight: 600; line-height: 1;">
+              <i class="fa-solid fa-plus" style="font-size: 0.92rem; margin: 0; opacity: 1; line-height: 1;"></i>
+              <span style="line-height: 1;">Add Question</span>
+            </button>
+          </div>
         `;
+        fieldList.appendChild(emptyState);
 
-      // Set current value
-      const currentVal = targetSectionBreak
-        ? targetSectionBreak.goto || "continue"
-        : currentDesign.section1Goto || "continue";
-      setTimeout(() => {
-        const sel = block.querySelector("select");
-        const exitInput = block.querySelector(".exit-message-input");
-
-        // If current value starts with 'exit:', set select to 'exit' and populate the message input
-        if (currentVal.startsWith("exit:")) {
-          sel.value = "exit";
-          if (exitInput) {
-            exitInput.style.display = "block";
-            exitInput.value = currentVal.substring(5);
-          }
-        } else {
-          sel.value = currentVal;
-        }
-
-        // Toggle exit message input visibility
-        sel.onchange = (e) => {
-          const val = e.target.value;
-          if (val === "exit") {
-            exitInput.style.display = "block";
-            exitInput.focus();
-            const exitMsg =
-              exitInput.value.trim() ||
-              "You do not meet the criteria for this form.";
-            if (targetSectionBreak) {
-              targetSectionBreak.goto = "exit:" + exitMsg;
-            } else {
-              currentDesign.section1Goto = "exit:" + exitMsg;
-            }
-          } else {
-            exitInput.style.display = "none";
-            if (targetSectionBreak) {
-              targetSectionBreak.goto = val;
-            } else {
-              currentDesign.section1Goto = val;
-            }
-          }
-          debouncedSaveDraft();
-        };
-
-        // Save exit message on input
-        if (exitInput) {
-          exitInput.oninput = () => {
-            const msg =
-              exitInput.value.trim() ||
-              "You do not meet the criteria for this form.";
-            if (targetSectionBreak) {
-              targetSectionBreak.goto = "exit:" + msg;
-            } else {
-              currentDesign.section1Goto = "exit:" + msg;
-            }
-            debouncedSaveDraft();
+        const emptyBtn = emptyState.querySelector("#emptyStateAddFieldBtn");
+        if (emptyBtn) {
+          emptyBtn.onclick = (e) => {
+            e.stopPropagation();
+            openSidebar(null);
           };
         }
-      }, 0);
+        return;
+      }
 
-      fieldList.appendChild(block);
+      // Single-page form with questions
+      currentFields.forEach((field, index) => {
+        fieldList.appendChild(createFieldItemElement(field, index));
+      });
+      wireUpRemoveButtons();
+      return;
     }
 
-    currentFields.forEach((field, index) => {
-      if (hasSections && field.type === "section_break") {
-        // Before rendering the new section break, render the "After Section" block for the PREVIOUS section
-        renderAfterSectionDropdown(currentSectionBreak, sectionCounter);
-        sectionCounter++;
-        currentSectionBreak = field;
-      }
+    // MULTI-SECTION FORM
+    const totalSections = sectionBreaks.length + 1;
 
-      const fieldItem = document.createElement("div");
-      fieldItem.className = "field-item";
-      fieldItem.setAttribute("draggable", "true");
-      fieldItem.dataset.index = index;
-
-      let previewHtml = "";
-      if (field.type === "image" && field.mediaUrl) {
-        previewHtml = `<img src="${field.mediaUrl}" style="height:40px; border-radius:4px; margin-right:12px; object-fit:cover; border:1px solid var(--border);">`;
-      }
-
-      let fieldContentHtml = `
-          <strong style="color: var(--primary);">${field.type.toUpperCase()}</strong>
-          <div style="margin-top:4px; color: var(--text-main); font-weight: 500;">${field.label || (field.type === "section_break" ? "Untitled Section" : "Untitled Field")}</div>
-          ${field.required ? '<span style="color: var(--danger); font-size:0.8rem;">* Required</span>' : ""}
-      `;
-
-      if (field.type === "section_break") {
-        fieldItem.style.border = "1px solid var(--primary)";
-        fieldItem.style.borderTop = "8px solid var(--primary)";
-        fieldItem.style.backgroundColor = "var(--bg-card)";
-        fieldItem.style.marginTop = "32px";
-        fieldItem.style.marginBottom = "16px";
-        fieldItem.style.boxShadow = "0 6px 16px rgba(37,99,235,0.08)";
-        fieldItem.style.borderBottomLeftRadius = "8px";
-        fieldItem.style.borderBottomRightRadius = "8px";
-        fieldContentHtml = `
-              <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
-                  <div style="background:var(--primary); color:#fff; padding:3px 10px; border-radius:6px; font-size:0.75rem; font-weight:700; letter-spacing:0.5px; text-transform:uppercase;">Section ${sectionCounter}</div>
-              </div>
-              <div style="color: var(--text-main); font-weight: 700; font-size: 1.4rem; line-height: 1.3;">${field.label || "Untitled Section"}</div>
-              ${field.description ? `<div style="color: var(--text-secondary); font-size: 0.95rem; margin-top:6px; line-height: 1.5;">${field.description}</div>` : ""}
-          `;
-      }
-
-      fieldItem.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <div style="display:flex; align-items:center; gap:10px; width: 100%;">
-                        <span class="drag-handle" title="Drag to reorder" style="
-                            cursor: grab;
-                            color: var(--text-muted, #9ca3af);
-                            font-size: 1rem;
-                            padding: 4px 6px;
-                            border-radius: 4px;
-                            flex-shrink: 0;
-                            transition: color 0.15s;
-                            user-select: none;
-                        ">
-                            <i class="fa-solid fa-grip-vertical"></i>
-                        </span>
-                        ${previewHtml}
-                        <div style="flex-grow: 1;">
-                            ${fieldContentHtml}
-                        </div>
-                    </div>
-                    <button class="remove-field" data-index="${index}" style="color: var(--danger); border:none; background:none; cursor:pointer; padding:8px;">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
-                </div>
-            `;
-
-      // Click to edit (but not on the handle or trash)
-      fieldItem.addEventListener("click", (e) => {
+    // 1. SECTION 1 ROOT HEADER
+    const sec1Card = document.createElement("div");
+    sec1Card.className = "section-header-card section-root";
+    sec1Card.innerHTML = `
+      <div class="section-card-header">
+        <span class="section-badge root-badge">
+          <i class="fa-solid fa-layer-group"></i> Section 1 of ${totalSections}
+        </span>
+        <button type="button" class="section-edit-badge" id="editSec1TitleBtn" title="Edit form title and description">
+          <i class="fa-solid fa-pen"></i> Edit Form Info
+        </button>
+      </div>
+      <div class="section-title">${currentDesign.formTitle || "Untitled Form"}</div>
+      ${currentDesign.formDescription ? `<div class="section-desc">${parseFormattedText(currentDesign.formDescription)}</div>` : `<div class="section-desc" style="font-style: italic; opacity: 0.7;">Form header & main description</div>`}
+    `;
+    const editSec1Btn = sec1Card.querySelector("#editSec1TitleBtn");
+    if (editSec1Btn) {
+      editSec1Btn.onclick = (e) => {
         e.stopPropagation();
-        if (
-          !e.target.closest(".remove-field") &&
-          !e.target.closest(".drag-handle")
-        ) {
-          openSidebar(index);
-        }
-      });
-
-      // --- Drag & Drop ---
-      fieldItem.addEventListener("dragstart", (e) => {
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", index);
-        // Slight delay so the ghost renders before we add opacity
-        setTimeout(() => fieldItem.classList.add("dragging"), 0);
-      });
-
-      fieldItem.addEventListener("dragend", () => {
-        fieldItem.classList.remove("dragging");
-        document
-          .querySelectorAll(".field-item")
-          .forEach((el) => el.classList.remove("drag-over"));
-      });
-
-      fieldItem.addEventListener("dragover", (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        document
-          .querySelectorAll(".field-item")
-          .forEach((el) => el.classList.remove("drag-over"));
-        fieldItem.classList.add("drag-over");
-      });
-
-      fieldItem.addEventListener("dragleave", () => {
-        fieldItem.classList.remove("drag-over");
-      });
-
-      fieldItem.addEventListener("drop", (e) => {
-        e.preventDefault();
-        fieldItem.classList.remove("drag-over");
-        const fromIndex = parseInt(e.dataTransfer.getData("text/plain"));
-        const toIndex = parseInt(fieldItem.dataset.index);
-        if (fromIndex === toIndex) return;
-
-        // Reorder the array
-        const moved = currentFields.splice(fromIndex, 1)[0];
-        currentFields.splice(toIndex, 0, moved);
-
-        renderFieldBuilder();
-        updatePreview();
-        debouncedSaveDraft();
-      });
-
-      fieldList.appendChild(fieldItem);
-    });
-
-    // Render the final "After Section" block if there are sections
-    if (hasSections) {
-      renderAfterSectionDropdown(currentSectionBreak, sectionCounter);
-    }
-
-    // Wire up remove buttons
-    document.querySelectorAll(".remove-field").forEach((btn) => {
-      btn.onclick = async (e) => {
-        e.stopPropagation();
-        if (await CustomDialog.confirm("Delete this field?")) {
-          currentFields.splice(btn.dataset.index, 1);
-          renderFieldBuilder();
-          updatePreview();
+        if (formTitleInput) {
+          formTitleInput.focus();
+          formTitleInput.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       };
-    });
+    }
+    sec1Card.dataset.index = "0";
+    attachDragEvents(sec1Card, 0);
+    fieldList.appendChild(sec1Card);
+
+    // Section 1 fields: index 0 up to first section_break
+    const firstBreakIdx = currentFields.findIndex((f) => f.type === "section_break");
+    const sec1FieldsEnd = firstBreakIdx === -1 ? currentFields.length : firstBreakIdx;
+
+    if (sec1FieldsEnd === 0) {
+      const emptyHint = document.createElement("div");
+      emptyHint.className = "empty-section-hint";
+      emptyHint.dataset.insertIndex = "0";
+      emptyHint.innerHTML = `
+        <i class="fa-solid fa-inbox"></i>
+        <p>Section 1 has no questions yet</p>
+        <button type="button" class="quick-add-btn" data-insert-index="0">
+          <i class="fa-solid fa-plus"></i> Add Question to Section 1
+        </button>
+      `;
+      attachDragEvents(emptyHint, 0);
+      fieldList.appendChild(emptyHint);
+    } else {
+      for (let i = 0; i < sec1FieldsEnd; i++) {
+        fieldList.appendChild(createFieldItemElement(currentFields[i], i));
+      }
+    }
+
+    // After Section 1 Connector
+    fieldList.appendChild(createAfterSectionConnector(null, 1));
+
+    // 2. SUBSEQUENT SECTIONS
+    let secCounter = 2;
+    for (let i = 0; i < currentFields.length; i++) {
+      const field = currentFields[i];
+      if (field.type !== "section_break") continue;
+
+      const secBreakIndex = i;
+      const thisSecNum = secCounter;
+      secCounter++;
+
+      // Section Header Card
+      const secCard = createSectionHeaderElement(field, secBreakIndex, thisSecNum, totalSections);
+      fieldList.appendChild(secCard);
+
+      // Section fields: from secBreakIndex + 1 up to next section_break or end
+      let nextBreakIdx = currentFields.findIndex((f, idx) => idx > secBreakIndex && f.type === "section_break");
+      if (nextBreakIdx === -1) nextBreakIdx = currentFields.length;
+
+      const secFieldCount = nextBreakIdx - (secBreakIndex + 1);
+
+      if (secFieldCount === 0) {
+        const emptyHint = document.createElement("div");
+        emptyHint.className = "empty-section-hint";
+        emptyHint.dataset.insertIndex = String(secBreakIndex + 1);
+        emptyHint.innerHTML = `
+          <i class="fa-solid fa-inbox"></i>
+          <p>Section ${thisSecNum} has no questions yet</p>
+          <button type="button" class="quick-add-btn" data-insert-index="${secBreakIndex + 1}">
+            <i class="fa-solid fa-plus"></i> Add Question to Section ${thisSecNum}
+          </button>
+        `;
+        attachDragEvents(emptyHint, secBreakIndex + 1);
+        fieldList.appendChild(emptyHint);
+      } else {
+        for (let j = secBreakIndex + 1; j < nextBreakIdx; j++) {
+          fieldList.appendChild(createFieldItemElement(currentFields[j], j));
+        }
+      }
+
+      // After Section N Connector
+      fieldList.appendChild(createAfterSectionConnector(field, thisSecNum));
+    }
+
+    wireUpRemoveButtons();
+    wireUpQuickAddButtons();
   }
 
   function closeSidebar() {
@@ -1408,15 +2258,18 @@ document.addEventListener("DOMContentLoaded", () => {
     if (sidebarOverlay) sidebarOverlay.classList.remove("show");
     document.body.style.overflow = ""; // Restore scroll
     editingFieldIndex = null;
+    insertFieldIndex = null;
   }
-  function openSidebar(index = null) {
+  function openSidebar(index = null, targetInsertIndex = null) {
     editingFieldIndex = index;
+    insertFieldIndex = targetInsertIndex;
 
     if (index !== null) {
       // Editing existing field
       const field = currentFields[index];
       if (document.getElementById("sidebarTitle"))
         document.getElementById("sidebarTitle").textContent = field.type === "section_break" ? "Edit Section" : "Edit Field";
+
       if (saveFieldBtn)
         saveFieldBtn.textContent = field.type === "section_break" ? "Save Section" : "Save Field";
       if (deleteFieldBtn)
@@ -1424,7 +2277,7 @@ document.addEventListener("DOMContentLoaded", () => {
       
       if (editLabel) editLabel.value = field.label || "";
       const editDescription = document.getElementById("editDescription");
-      if (editDescription) editDescription.value = field.description || "";
+      if (editDescription) setRichValue(editDescription, field.description || "");
       if (editType) editType.value = field.type || "text";
       if (editRequired) editRequired.checked = field.required || false;
       if (editLinkUrl) editLinkUrl.value = field.linkUrl || "";
@@ -1450,6 +2303,14 @@ document.addEventListener("DOMContentLoaded", () => {
         updateSidebarImagePreview(field.mediaUrl);
       }
 
+      if (editGoToSection) {
+        const hasBranching = Boolean(
+          field.goToSection ||
+          (field.options && field.options.some((opt) => typeof opt === "object" && opt.goto && opt.goto !== "continue"))
+        );
+        editGoToSection.checked = hasBranching;
+      }
+
       // Handle options for radio/checkbox/select
       if (field.options) {
         renderOptions(field.options);
@@ -1464,9 +2325,10 @@ document.addEventListener("DOMContentLoaded", () => {
         saveFieldBtn.textContent = "Save Field";
       if (editLabel) editLabel.value = "";
       const editDescription = document.getElementById("editDescription");
-      if (editDescription) editDescription.value = "";
+      if (editDescription) setRichValue(editDescription, "");
       if (editType) editType.value = "text";
       if (editRequired) editRequired.checked = false;
+      if (editGoToSection) editGoToSection.checked = false;
       if (editLinkUrl) editLinkUrl.value = "";
       const editLinkApp = document.getElementById("editLinkApp");
       if (editLinkApp) editLinkApp.value = "whatsapp";
@@ -1505,9 +2367,22 @@ document.addEventListener("DOMContentLoaded", () => {
     const editDescriptionContainer = document.getElementById(
       "editDescriptionContainer",
     );
+    const editDescriptionLabel = document.getElementById("editDescriptionLabel");
+    const editDescription = document.getElementById("editDescription");
     if (editDescriptionContainer) {
-      editDescriptionContainer.style.display =
-        type === "section_break" ? "block" : "none";
+      editDescriptionContainer.style.display = "block";
+    }
+    if (editDescriptionLabel) {
+      editDescriptionLabel.textContent =
+        type === "section_break"
+          ? "Section Description (Optional)"
+          : "Question Description / Help Text (Optional)";
+    }
+    if (editDescription) {
+      editDescription.placeholder =
+        type === "section_break"
+          ? "Add a description for this section..."
+          : "Add instructions, guidance, or details for this question...";
     }
     const editLabelTitle = document.getElementById("editLabelTitle");
     if (editLabelTitle) {
@@ -1523,6 +2398,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const requiredToggleGroup = document.getElementById("requiredToggleGroup");
     if (requiredToggleGroup) {
       requiredToggleGroup.style.display = (type === "section_break" || type === "description" || type === "image") ? "none" : "block";
+    }
+
+    const goToSectionToggleGroup = document.getElementById("goToSectionToggleGroup");
+    if (goToSectionToggleGroup) {
+      goToSectionToggleGroup.style.display = ["radio", "checkbox_group", "select"].includes(type) ? "block" : "none";
     }
     
     if (saveFieldBtn) {
@@ -1593,18 +2473,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!scaleBranchingList) return;
 
     scaleBranchingList.innerHTML = "";
-    let destinationHtml = `<option value="continue">Continue to next section</option>`;
-    let sectionCount = 2;
-    currentFields.forEach((f) => {
-      if (f.type === "section_break") {
-        let lbl = f.label || "Untitled";
-        if (lbl.length > 25) lbl = lbl.substring(0, 25) + "...";
-        destinationHtml += `<option value="${f.id}">Go to Section ${sectionCount} (${lbl})</option>`;
-        sectionCount++;
-      }
-    });
-    destinationHtml += `<option value="submit">Submit Form</option>`;
-    destinationHtml += `<option value="exit">Exit Form (Custom Message)</option>`;
+    const destinationHtml = buildDestinationOptionsHtml();
 
     // Convert to integers in case they are strings
     const minVal = parseInt(min) || 0;
@@ -1622,7 +2491,7 @@ document.addEventListener("DOMContentLoaded", () => {
             <div style="width: 30px; text-align: center; font-weight: 600; color: var(--text-main);">${i}</div>
             <div style="flex:1; display:flex; flex-direction:column; gap:4px;">
                 <div style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600;"><i class="fa-solid fa-arrow-turn-down" style="transform: rotate(-90deg);"></i> If chosen, navigate to:</div>
-                <select class="scale-goto-select" data-value="${i}" style="width:100%; height: 40px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-body); font-size: 0.85rem; color: var(--text-main); font-weight: 500; outline: none; padding: 0 30px 0 12px; box-sizing: border-box; cursor: pointer; text-overflow: ellipsis;">
+                <select class="scale-goto-select" data-value="${i}" style="width:100%; height: 40px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-body); font-size: 0.85rem; color: var(--text-main); font-weight: 500; outline: none; padding: 0 12px; box-sizing: border-box; cursor: pointer; text-overflow: ellipsis;">
                     ${destinationHtml}
                 </select>
                 <input type="text" class="scale-exit-message" data-value="${i}" placeholder="Custom exit message..." style="display:none; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px dashed var(--primary); font-size: 0.85rem; background: rgba(37,99,235,0.05); color: var(--text-main); width: 100%; box-sizing: border-box;">
@@ -1634,11 +2503,11 @@ document.addEventListener("DOMContentLoaded", () => {
         const sel = row.querySelector(".scale-goto-select");
         const exitInput = row.querySelector(".scale-exit-message");
         if (sel) {
-          if (goto.startsWith("exit:")) {
+          if (goto === "exit" || goto.startsWith("exit:")) {
             sel.value = "exit";
             if (exitInput) {
               exitInput.style.display = "block";
-              exitInput.value = goto.substring(5);
+              exitInput.value = goto.startsWith("exit:") ? goto.substring(5) : "";
             }
           } else {
             sel.value = goto;
@@ -1646,7 +2515,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
           sel.onchange = (e) => {
             if (e.target.value === "exit") {
-              if (exitInput) exitInput.style.display = "block";
+              if (exitInput) {
+                exitInput.style.display = "block";
+                exitInput.focus();
+              }
             } else {
               if (exitInput) exitInput.style.display = "none";
             }
@@ -1659,77 +2531,130 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function renderOptions(options = []) {
+    if (!optionsList) return;
     optionsList.innerHTML = "";
 
     // Determine if we should show branching dropdowns
-    const type = editType.value;
-    const showBranching =
-      type === "radio" || type === "select" || type === "checkbox_group";
-
-    let destinationHtml = "";
-    if (showBranching) {
-      destinationHtml = `<option value="continue">Continue to next section</option>`;
-      let sectionCount = 2;
-      currentFields.forEach((f) => {
-        if (f.type === "section_break") {
-          let lbl = f.label || "Untitled";
-          if (lbl.length > 25) lbl = lbl.substring(0, 25) + "...";
-          destinationHtml += `<option value="${f.id}">Go to Section ${sectionCount} (${lbl})</option>`;
-          sectionCount++;
-        }
-      });
-      destinationHtml += `<option value="submit">Submit Form</option>`;
-      destinationHtml += `<option value="exit">Exit Form (Custom Message)</option>`;
-    }
+    const showBranching = editGoToSection ? editGoToSection.checked : false;
+    const destinationHtml = buildDestinationOptionsHtml();
 
     options.forEach((opt, i) => {
       const label = typeof opt === "object" ? opt.label || "" : opt;
       const value = typeof opt === "object" ? opt.value || label : opt;
-      const goto =
-        typeof opt === "object" ? opt.goto || "continue" : "continue";
+      const goto = typeof opt === "object" ? opt.goto || "continue" : "continue";
 
       const row = document.createElement("div");
       row.className = "option-row";
-      row.style.display = "flex";
-      row.style.gap = "8px";
-      row.style.marginBottom = "10px";
-      row.style.alignItems = "flex-start";
-
-      let html = `
-        <div style="flex: 1; background: var(--bg-body); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; display: flex; align-items: center; gap: 8px; height: 40px; box-sizing: border-box;">
-            <i class="fa-solid fa-grip-vertical" style="color: var(--text-muted); cursor: grab; font-size: 0.9rem; opacity: 0.5;"></i>
-            <input type="text" value="${label}" class="option-label-input" data-index="${i}" placeholder="Option ${i + 1}" style="flex:1; border: none; background: transparent; font-size: 0.9rem; font-weight: 500; color: var(--text-main); outline: none; padding: 0; box-shadow: none; height: auto;">
-        </div>`;
+      row.dataset.index = i;
 
       if (showBranching) {
-        html += `
-        <div style="flex: 1; display: flex; flex-direction: column; gap: 6px;">
-            <div style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600; margin-bottom: -2px;"><i class="fa-solid fa-arrow-turn-down" style="transform: rotate(-90deg);"></i> If chosen, navigate to:</div>
-            <select class="option-goto-select" data-index="${i}" style="width:100%; height: 40px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-body); font-size: 0.85rem; color: var(--text-main); font-weight: 500; outline: none; padding: 0 30px 0 12px; box-sizing: border-box; cursor: pointer; text-overflow: ellipsis;">
+        row.style.cssText = "background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;";
+        row.innerHTML = `
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-grip-vertical" style="color: var(--text-muted); cursor: grab; font-size: 0.9rem; opacity: 0.5;"></i>
+            <div contenteditable="true" class="option-label-input" data-index="${i}" data-placeholder="Option ${i + 1}" style="flex: 1; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-body); padding: 8px 12px; font-size: 0.9rem; font-weight: 500; color: var(--text-main); outline: none; min-height: 20px; line-height: 1.4; word-break: break-word;">${parseFormattedText(label)}</div>
+            <div class="mini-format-group">
+              <button type="button" class="mini-format-btn" data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+              <button type="button" class="mini-format-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+              <button type="button" class="mini-format-btn" data-fmt="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+            </div>
+            <button type="button" class="remove-option" data-index="${i}" title="Remove option" style="flex-shrink:0; background: rgba(239, 68, 68, 0.08); color: var(--theme-error, #ef4444); border: 1px solid rgba(239, 68, 68, 0.15); width: 34px; height: 34px; border-radius: 6px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s;">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+          <div style="padding-left: 20px; display: flex; flex-direction: column; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 0.78rem; color: var(--text-muted); font-weight: 600; white-space: nowrap;">
+                <i class="fa-solid fa-arrow-turn-down" style="transform: rotate(-90deg); margin-right: 4px;"></i>Go to:
+              </span>
+              <select class="option-goto-select" data-index="${i}" style="flex: 1; height: 36px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-body); font-size: 0.85rem; color: var(--text-main); font-weight: 500; outline: none; padding: 0 10px; cursor: pointer;">
                 ${destinationHtml}
-            </select>
+              </select>
+            </div>
             <input type="text" class="option-exit-message" data-index="${i}" placeholder="Custom exit message..." style="display:none; height: 34px; padding: 0 10px; border-radius: 6px; border: 1px dashed var(--primary); font-size: 0.85rem; background: rgba(37,99,235,0.05); color: var(--text-main); width: 100%; box-sizing: border-box;">
-        </div>`;
+          </div>
+        `;
+      } else {
+        row.style.cssText = "display: flex; gap: 8px; margin-bottom: 10px; align-items: center;";
+        row.innerHTML = `
+          <div style="flex: 1; background: var(--bg-body); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; display: flex; align-items: center; gap: 8px; min-height: 40px; box-sizing: border-box;">
+            <i class="fa-solid fa-grip-vertical" style="color: var(--text-muted); cursor: grab; font-size: 0.9rem; opacity: 0.5;"></i>
+            <div contenteditable="true" class="option-label-input" data-index="${i}" data-placeholder="Option ${i + 1}" style="flex: 1; border: none; background: transparent; font-size: 0.9rem; font-weight: 500; color: var(--text-main); outline: none; padding: 0; box-shadow: none; min-height: 20px; line-height: 1.4; word-break: break-word;">${parseFormattedText(label)}</div>
+            <div class="mini-format-group">
+              <button type="button" class="mini-format-btn" data-fmt="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+              <button type="button" class="mini-format-btn" data-fmt="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+              <button type="button" class="mini-format-btn" data-fmt="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+            </div>
+          </div>
+          <button type="button" class="remove-option" data-index="${i}" title="Remove option" style="flex-shrink:0; background: rgba(239, 68, 68, 0.05); color: var(--theme-error, #ef4444); border: 1px solid rgba(239, 68, 68, 0.1); width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s; box-sizing: border-box;">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        `;
       }
 
-      html += `
-        <button class="remove-option" data-index="${i}" style="flex-shrink:0; background: rgba(239, 68, 68, 0.05); color: var(--theme-error, #ef4444); border: 1px solid rgba(239, 68, 68, 0.1); width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s; box-sizing: border-box;">
-            <i class="fa-solid fa-xmark"></i>
-        </button>`;
-
-      row.innerHTML = html;
       optionsList.appendChild(row);
+
+      const labelInput = row.querySelector(".option-label-input");
+      if (labelInput) {
+        makeRichEditable(labelInput);
+        attachFormatKeyboardShortcuts(labelInput);
+        labelInput.addEventListener("input", () => {
+          updatePreview();
+        });
+
+        const updateOptionActiveState = () => {
+          const sel = window.getSelection();
+          if (!sel || !sel.rangeCount) return;
+          const anchor = sel.anchorNode;
+          if (!anchor || (!labelInput.contains(anchor) && labelInput !== anchor)) return;
+          row.querySelectorAll(".mini-format-btn").forEach((b) => {
+            const f = b.dataset.fmt;
+            let isAct = false;
+            try {
+              isAct = document.queryCommandState(f);
+            } catch (_) {}
+            b.classList.toggle("active", Boolean(isAct));
+          });
+        };
+
+        labelInput.addEventListener("keyup", updateOptionActiveState);
+        labelInput.addEventListener("mouseup", updateOptionActiveState);
+        labelInput.addEventListener("focus", updateOptionActiveState);
+        document.addEventListener("selectionchange", updateOptionActiveState);
+      }
+
+      row.querySelectorAll(".mini-format-btn").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+        });
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const fmt = btn.dataset.fmt;
+          if (labelInput && fmt) {
+            labelInput.focus();
+            if (fmt === "bold") document.execCommand("bold", false, null);
+            else if (fmt === "italic") document.execCommand("italic", false, null);
+            else if (fmt === "underline") document.execCommand("underline", false, null);
+            labelInput.dispatchEvent(new Event("input", { bubbles: true }));
+            updatePreview();
+            try {
+              btn.classList.toggle("active", Boolean(document.queryCommandState(fmt)));
+            } catch (_) {}
+          }
+        });
+      });
 
       // Set the select value after appending
       if (showBranching) {
         const selectEl = row.querySelector(".option-goto-select");
         const exitInput = row.querySelector(".option-exit-message");
         if (selectEl) {
-          if (goto.startsWith("exit:")) {
+          if (goto === "exit" || goto.startsWith("exit:")) {
             selectEl.value = "exit";
             if (exitInput) {
               exitInput.style.display = "block";
-              exitInput.value = goto.substring(5);
+              exitInput.value = goto.startsWith("exit:") ? goto.substring(5) : "";
             }
           } else {
             selectEl.value = goto;
@@ -1737,7 +2662,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
           selectEl.onchange = (e) => {
             if (e.target.value === "exit") {
-              if (exitInput) exitInput.style.display = "block";
+              if (exitInput) {
+                exitInput.style.display = "block";
+                exitInput.focus();
+              }
             } else {
               if (exitInput) exitInput.style.display = "none";
             }
@@ -1747,16 +2675,21 @@ document.addEventListener("DOMContentLoaded", () => {
     });
 
     // Wire up remove buttons
-    document.querySelectorAll(".remove-option").forEach((btn) => {
+    optionsList.querySelectorAll(".remove-option").forEach((btn) => {
       btn.onclick = () => {
-        const opts = getOptionsFromUI();
-        opts.splice(btn.dataset.index, 1);
+        const isBranching = editGoToSection ? editGoToSection.checked : false;
+        const opts = getOptionsFromUI(isBranching);
+        opts.splice(parseInt(btn.dataset.index), 1);
         renderOptions(opts);
       };
     });
   }
 
-  function getOptionsFromUI() {
+  function getOptionsFromUI(isBranchingEnabled = null) {
+    if (!optionsList) return [];
+    if (isBranchingEnabled === null) {
+      isBranchingEnabled = editGoToSection ? editGoToSection.checked : false;
+    }
     const rows = Array.from(optionsList.querySelectorAll(".option-row"));
     return rows
       .map((row) => {
@@ -1766,7 +2699,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const label = labelInput ? labelInput.value.trim() : "";
         if (!label) return null;
 
-        if (gotoSelect) {
+        if (isBranchingEnabled && gotoSelect) {
           let gotoVal = gotoSelect.value || "continue";
           if (gotoVal === "exit") {
             const msg = exitInput ? exitInput.value.trim() : "";
@@ -1778,7 +2711,11 @@ document.addEventListener("DOMContentLoaded", () => {
             goto: gotoVal,
           };
         } else {
-          return label; // Keep as string for checkbox_group to avoid schema changes if not needed
+          return {
+            label: label,
+            value: label,
+            goto: "continue",
+          };
         }
       })
       .filter((v) => v !== null);
@@ -1800,6 +2737,7 @@ document.addEventListener("DOMContentLoaded", () => {
         type: "section_break",
         label: "Untitled Section",
         description: "",
+        goto: "continue",
       });
       renderFieldBuilder();
       updatePreview();
@@ -1866,8 +2804,20 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (addOptionBtn) {
     addOptionBtn.onclick = () => {
-      const opts = getOptionsFromUI();
-      opts.push(`Option ${opts.length + 1}`);
+      const isBranching = editGoToSection ? editGoToSection.checked : false;
+      const opts = getOptionsFromUI(isBranching);
+      opts.push({
+        label: `Option ${opts.length + 1}`,
+        value: `Option ${opts.length + 1}`,
+        goto: "continue",
+      });
+      renderOptions(opts);
+    };
+  }
+
+  if (editGoToSection) {
+    editGoToSection.onchange = () => {
+      const opts = getOptionsFromUI(editGoToSection.checked);
       renderOptions(opts);
     };
   }
@@ -1889,14 +2839,20 @@ document.addEventListener("DOMContentLoaded", () => {
         placeholder: editLabel.value || "",
       };
 
+      const editDescription = document.getElementById("editDescription");
+      const descVal = getRichValue(editDescription);
+      fieldData.description = descVal || "";
+
       if (fieldData.type === "section_break") {
-        const editDescription = document.getElementById("editDescription");
-        if (editDescription) fieldData.description = editDescription.value;
+        if (editingFieldIndex !== null && currentFields[editingFieldIndex].goto) {
+          fieldData.goto = currentFields[editingFieldIndex].goto;
+        }
       }
 
       // Add options for radio/checkbox/select
       if (["radio", "checkbox_group", "select"].includes(fieldData.type)) {
-        fieldData.options = getOptionsFromUI();
+        fieldData.goToSection = editGoToSection ? editGoToSection.checked : false;
+        fieldData.options = getOptionsFromUI(fieldData.goToSection);
       }
 
       // Add link URL for success_link
@@ -1928,8 +2884,16 @@ document.addEventListener("DOMContentLoaded", () => {
       if (editingFieldIndex !== null) {
         // Update existing field
         currentFields[editingFieldIndex] = fieldData;
+      } else if (
+        insertFieldIndex !== null &&
+        insertFieldIndex >= 0 &&
+        insertFieldIndex <= currentFields.length
+      ) {
+        // Insert at targeted section index
+        currentFields.splice(insertFieldIndex, 0, fieldData);
+        insertFieldIndex = null;
       } else {
-        // Add new field
+        // Add new field at end
         currentFields.push(fieldData);
       }
 
@@ -1942,15 +2906,21 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (deleteFieldBtn) {
     deleteFieldBtn.onclick = async () => {
-      if (
-        editingFieldIndex !== null &&
-        (await CustomDialog.confirm("Delete this field?"))
-      ) {
-        currentFields.splice(editingFieldIndex, 1);
-        renderFieldBuilder();
-        updatePreview();
-        closeSidebar();
-        debouncedSaveDraft();
+      if (editingFieldIndex !== null) {
+        const targetField = currentFields[editingFieldIndex];
+        const isSec = targetField && targetField.type === "section_break";
+        const confirmMsg = isSec
+          ? "Delete this section? Questions inside will remain in the form."
+          : "Delete this field?";
+
+        if (await CustomDialog.confirm(confirmMsg)) {
+          currentFields.splice(editingFieldIndex, 1);
+          cleanInvalidBranching();
+          renderFieldBuilder();
+          updatePreview();
+          closeSidebar();
+          debouncedSaveDraft();
+        }
       }
     };
   }
@@ -1966,7 +2936,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const desc = document.getElementById("formDescInput")?.value || "";
 
     const header = document.createElement("div");
-    header.innerHTML = `<h2 style="color: ${currentDesign.themeColor}">${title}</h2><p>${desc}</p><hr style="margin: 20px 0; border: 0; border-top: 1px solid var(--theme-border);">`;
+    let bannerHtml = "";
+    if (currentDesign.banner && currentDesign.banner.trim()) {
+      bannerHtml = `<div style="width:100%; height:100px; border-radius:8px; margin-bottom:14px; background-image:url('${currentDesign.banner}'); background-size:cover; background-position:center; border:1px solid var(--theme-border);"></div>`;
+    }
+    const logoSrc = currentDesign.logoDark || currentDesign.logoLight;
+    let logoHtml = "";
+    if (logoSrc && logoSrc.trim()) {
+      logoHtml = `<div style="margin-bottom:12px;"><img src="${logoSrc}" alt="Logo" style="max-height:48px; max-width:120px; object-fit:contain; border-radius:6px; display:block;"></div>`;
+    }
+    header.innerHTML = `${bannerHtml}${logoHtml}<h2 style="color: ${currentDesign.themeColor}">${title}</h2><div style="margin-top:6px; color:var(--text-secondary); line-height:1.5;">${parseFormattedText(desc)}</div><hr style="margin: 20px 0; border: 0; border-top: 1px solid var(--theme-border);">`;
     previewContainer.appendChild(header);
 
     currentFields.forEach((field) => {
@@ -1982,7 +2961,11 @@ document.addEventListener("DOMContentLoaded", () => {
         case "select":
           inputHtml = `<select disabled style="width:100%; padding:8px; border:1px solid var(--theme-border); border-radius:4px;">
                         <option>Select...</option>
-                        ${(field.options || []).map((opt) => `<option>${opt}</option>`).join("")}
+                        ${(field.options || []).map((opt) => {
+                          const lbl = typeof opt === "object" ? opt.label || "" : opt;
+                          const cleanLbl = typeof lbl === "string" ? lbl.replace(/<[^>]*>/g, "") : lbl;
+                          return `<option>${cleanLbl}</option>`;
+                        }).join("")}
                     </select>`;
           break;
         case "radio":
@@ -1991,7 +2974,7 @@ document.addEventListener("DOMContentLoaded", () => {
                           .map(
                             (opt) => `
                             <label style="display:inline-flex; align-items:center; gap:8px;">
-                                <input type="radio" disabled> <span>${opt}</span>
+                                <input type="radio" disabled> <span>${parseFormattedText(typeof opt === "object" ? opt.label || "" : opt)}</span>
                             </label>
                         `,
                           )
@@ -2004,7 +2987,7 @@ document.addEventListener("DOMContentLoaded", () => {
                           .map(
                             (opt) => `
                             <label style="display:inline-flex; align-items:center; gap:8px;">
-                                <input type="checkbox" disabled> <span>${opt}</span>
+                                <input type="checkbox" disabled> <span>${parseFormattedText(typeof opt === "object" ? opt.label || "" : opt)}</span>
                             </label>
                         `,
                           )
@@ -2022,7 +3005,7 @@ document.addEventListener("DOMContentLoaded", () => {
             : `<div style="padding:20px; text-align:center; background:#f5f5f5; border-radius:8px; color:#888;">Image Placeholder</div>`;
           break;
         case "description":
-          inputHtml = `<div style="color:var(--text-secondary); white-space: pre-wrap;">${field.label}</div>`;
+          inputHtml = `<div style="color:var(--text-secondary); line-height:1.5;">${parseFormattedText(field.label)}</div>`;
           break;
         case "success_link": {
           let icon = "fa-brands fa-whatsapp";
@@ -2070,7 +3053,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // For single checkbox, description, and success_link, we might handle label differently
       // But for consistency let's just render standard label unless it's a descriptive type
-      let labelHtml = `<label style="display:block; margin-bottom:5px; font-weight:500;">${field.label} ${field.required ? "*" : ""}</label>`;
+      let labelHtml = `<label style="display:block; margin-bottom:4px; font-weight:500;">${field.label} ${field.required ? "*" : ""}</label>`;
+      let descHtml = field.description
+        ? `<div style="font-size:0.84rem; color:var(--theme-text-muted, #6b7280); margin-top:-2px; margin-bottom:8px; line-height:1.4;">${parseFormattedText(field.description)}</div>`
+        : "";
 
       if (
         field.type === "checkbox" ||
@@ -2079,10 +3065,12 @@ document.addEventListener("DOMContentLoaded", () => {
         field.type === "image"
       ) {
         labelHtml = ""; // Hide standard label loop
+        descHtml = "";
       }
 
       group.innerHTML = `
                 ${labelHtml}
+                ${descHtml}
                 ${inputHtml}
             `;
       previewContainer.appendChild(group);
@@ -2103,16 +3091,30 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
+      if (formTitleInput) {
+        currentDesign.formTitle = formTitleInput.value.trim() || "Untitled Form";
+      }
+      if (formDescInput) {
+        currentDesign.formDescription = getRichValue(formDescInput);
+      }
       const allowMultipleInput = document.getElementById("allowMultipleResponsesInput");
       if (allowMultipleInput) {
           currentDesign.allowMultipleResponses = allowMultipleInput.checked;
       }
       
+      const chosenProtection = getSelectedProtectionRadio();
+      if (chosenProtection === "strong") {
+        alert("Strong protection mode is coming soon and cannot be saved.");
+        return;
+      }
+      currentDesign.multipleResponseProtection = chosenProtection;
+
       const payload = {
         title: currentDesign.formTitle,
         description: currentDesign.formDescription || "",
         fields: currentFields,
         design: currentDesign,
+        multipleResponseProtection: chosenProtection,
         responseLimit: currentDesign.responseLimit
           ? parseInt(currentDesign.responseLimit)
           : null,
@@ -2231,62 +3233,537 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Cloudinary Config Save Button
-  const saveCloudinaryBtn = document.getElementById("saveCloudinaryBtn");
-  if (saveCloudinaryBtn) {
-    saveCloudinaryBtn.addEventListener("click", () => {
-      const cloudName = document
-        .getElementById("cloudinaryCloudName")
-        .value.trim();
-      const preset = document.getElementById("cloudinaryPreset").value.trim();
+  // --- ROLE-BASED STORAGE MANAGER ---
+  let currentUserStorage = null;
 
-      if (!cloudName || !preset) {
-        alert("Please enter both Cloud Name and Upload Preset to save.");
-        return;
+  async function fetchStorageStatus() {
+    const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+    if (!token) return;
+
+    try {
+      const res = await axios(`${API_BASE}/api/storage/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+        validateStatus: () => true
+      });
+
+      if (res.status >= 200 && res.status < 300) {
+        currentUserStorage = res.data;
+        window._userStorageState = currentUserStorage;
+        renderStorageStatusUI(currentUserStorage);
       }
+    } catch (err) {
+      console.warn("Could not fetch storage status:", err);
+    }
+  }
 
-      // 1. Explicitly update currentDesign
-      if (!currentDesign.cloudinary) {
-        currentDesign.cloudinary = {
-          cloudName: "dc9dkwuhy",
-          preset: "ml_default",
-        };
+  function renderStorageStatusUI(storage) {
+    if (!storage) return;
+
+    const { role, storageProvider, drive } = storage;
+    const isCloudinary = storageProvider === "cloudinary";
+
+    // Update Library storage card
+    const cardTitle = document.getElementById("storageCardTitle");
+    const cardHeading = document.getElementById("storageCardHeading");
+    const cardIcon = document.getElementById("storageCardIcon");
+    const badge = document.getElementById("storageStatusBadge");
+    const body = document.getElementById("storageCardBody");
+    const connectBtn = document.getElementById("connectGoogleDriveBtn");
+    const reconnectBtn = document.getElementById("reconnectGoogleDriveBtn");
+    const disconnectBtn = document.getElementById("disconnectGoogleDriveBtn");
+
+    // Update Builder storage card
+    const builderBadge = document.getElementById("builderStorageBadge");
+    const builderTitle = document.getElementById("builderStorageTitle");
+    const builderDesc = document.getElementById("builderStorageDesc");
+    const builderConnectBtn = document.getElementById("builderConnectDriveBtn");
+    const builderNote = document.getElementById("builderStorageNote");
+
+    if (isCloudinary) {
+      if (badge) {
+        badge.className = "storage-badge badge-cloudinary";
+        badge.innerHTML = '<i class="fa-solid fa-cloud"></i> Cloudinary (Active)';
       }
-      currentDesign.cloudinary.cloudName = cloudName;
-      currentDesign.cloudinary.preset = preset;
+      if (cardHeading) cardHeading.textContent = "Platform Cloudinary Storage";
+      if (cardIcon) {
+        cardIcon.className = "fa-solid fa-cloud";
+        cardIcon.style.color = "#2563eb";
+      }
+      if (body) {
+        body.innerHTML = "Your account has <strong>Cloudinary Platform Storage</strong> enabled. Assets and attachments are stored in the platform cloud.";
+      }
+      if (connectBtn) connectBtn.style.display = "none";
+      if (reconnectBtn) reconnectBtn.style.display = "none";
+      if (disconnectBtn) disconnectBtn.style.display = "none";
 
-      // 2. Show temporary success state
-      const originalText = saveCloudinaryBtn.innerHTML;
-      saveCloudinaryBtn.innerHTML =
-        '<i class="fa-solid fa-check-double"></i> Config Applied!';
-      saveCloudinaryBtn.classList.replace("btn-primary", "btn-success");
+      if (builderBadge) {
+        builderBadge.className = "storage-badge badge-cloudinary";
+        builderBadge.innerHTML = '<i class="fa-solid fa-cloud"></i> Cloudinary';
+      }
+      if (builderDesc) {
+        builderDesc.textContent = "This form uses platform Cloudinary storage for images and attachments.";
+      }
+      if (builderConnectBtn) builderConnectBtn.style.display = "none";
+      if (builderNote) builderNote.textContent = "Managed by platform administrator.";
+    } else {
+      // Google Drive or None
+      if (cardIcon) {
+        cardIcon.className = "fa-brands fa-google-drive";
+        cardIcon.style.color = "#059669";
+      }
+      if (cardHeading) cardHeading.textContent = "Personal Google Drive Storage";
 
-      setTimeout(() => {
-        saveCloudinaryBtn.innerHTML = originalText;
-        saveCloudinaryBtn.classList.replace("btn-success", "btn-primary");
-      }, 3000);
+      const driveStatus = drive?.status || "not_connected";
+
+      if (driveStatus === "connected") {
+        if (badge) {
+          badge.className = "storage-badge badge-drive";
+          badge.innerHTML = '<i class="fa-solid fa-check-circle"></i> Connected';
+        }
+        if (body) {
+          const emailText = drive.email ? ` (<strong>${escapeHtml(drive.email)}</strong>)` : "";
+          body.innerHTML = `Your Google Drive is connected${emailText}. Form media and responses are stored inside your <code>Zeon Forms/</code> Drive folder and do not consume platform storage.`;
+        }
+        if (connectBtn) connectBtn.style.display = "none";
+        if (reconnectBtn) reconnectBtn.style.display = "none";
+        if (disconnectBtn) disconnectBtn.style.display = "inline-flex";
+
+        if (builderBadge) {
+          builderBadge.className = "storage-badge badge-drive";
+          builderBadge.innerHTML = '<i class="fa-brands fa-google-drive"></i> Drive Connected';
+        }
+        if (builderDesc) {
+          builderDesc.textContent = "Media and response attachments will be saved directly into your personal Google Drive.";
+        }
+        if (builderConnectBtn) builderConnectBtn.style.display = "none";
+        if (builderNote) builderNote.textContent = drive.email ? `Connected as ${drive.email}` : "Drive active";
+      } else if (driveStatus === "permission_expired" || driveStatus === "reconnect_required" || driveStatus === "storage_error") {
+        if (badge) {
+          badge.className = "storage-badge badge-drive-warn";
+          badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Reconnect Required';
+        }
+        if (body) {
+          body.innerHTML = `Google Drive authorization has expired or was revoked (${escapeHtml(drive.errorMessage || "permission required")}). Please reconnect to allow uploads and responses.`;
+        }
+        if (connectBtn) connectBtn.style.display = "none";
+        if (reconnectBtn) reconnectBtn.style.display = "inline-flex";
+        if (disconnectBtn) disconnectBtn.style.display = "none";
+
+        if (builderBadge) {
+          builderBadge.className = "storage-badge badge-drive-warn";
+          builderBadge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Reconnect Required';
+        }
+        if (builderDesc) {
+          builderDesc.textContent = "Your Google Drive connection expired. Please reconnect to enable file uploads and attachments.";
+        }
+        if (builderConnectBtn) {
+          builderConnectBtn.style.display = "inline-flex";
+          builderConnectBtn.textContent = "Reconnect Google Drive";
+        }
+      } else {
+        // not_connected
+        if (badge) {
+          badge.className = "storage-badge badge-drive-off";
+          badge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Not Connected';
+        }
+        if (body) {
+          body.textContent = "Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.";
+        }
+        if (connectBtn) connectBtn.style.display = "inline-flex";
+        if (reconnectBtn) reconnectBtn.style.display = "none";
+        if (disconnectBtn) disconnectBtn.style.display = "none";
+
+        if (builderBadge) {
+          builderBadge.className = "storage-badge badge-drive-off";
+          builderBadge.innerHTML = '<i class="fa-solid fa-circle-exclamation"></i> Drive Not Connected';
+        }
+        if (builderDesc) {
+          builderDesc.textContent = "Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.";
+        }
+        if (builderConnectBtn) {
+          builderConnectBtn.style.display = "inline-flex";
+          builderConnectBtn.innerHTML = '<i class="fa-brands fa-google"></i> Connect Google Drive';
+        }
+      }
+    }
+  }
+
+  function openDriveConnectPromptModal() {
+    const modal = document.getElementById("driveConnectRequiredModal");
+    if (modal) modal.classList.add("show");
+  }
+
+  function closeDriveConnectPromptModal() {
+    const modal = document.getElementById("driveConnectRequiredModal");
+    if (modal) modal.classList.remove("show");
+  }
+
+  async function triggerGoogleOAuth() {
+    const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+    if (!token) {
+      alert("Please log in first.");
+      return;
+    }
+
+    try {
+      const res = await axios(`${API_BASE}/api/storage/google/auth`, {
+        headers: { Authorization: `Bearer ${token}` },
+        validateStatus: () => true
+      });
+
+      if (res.status >= 200 && res.status < 300 && res.data?.authUrl) {
+        closeDriveConnectPromptModal();
+        const width = 600, height = 700;
+        const left = window.screen.width / 2 - width / 2;
+        const top = window.screen.height / 2 - height / 2;
+        window.open(res.data.authUrl, "GoogleDriveAuth", `width=${width},height=${height},top=${top},left=${left}`);
+      } else {
+        alert(res.data?.message || res.data?.error || "Failed to initialize Google OAuth.");
+      }
+    } catch (err) {
+      alert("Error initiating Google authentication: " + err.message);
+    }
+  }
+
+  async function disconnectGoogleDrive() {
+    if (!confirm("Are you sure you want to disconnect Google Drive? Any forms requiring file uploads or image storage will be blocked until Drive is reconnected.")) {
+      return;
+    }
+
+    const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+    try {
+      const res = await axios(`${API_BASE}/api/storage/google/disconnect`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        validateStatus: () => true
+      });
+
+      if (res.status >= 200 && res.status < 300) {
+        await fetchStorageStatus();
+        alert("Google Drive disconnected successfully.");
+      } else {
+        alert(res.data?.message || res.data?.error || "Failed to disconnect Google Drive.");
+      }
+    } catch (err) {
+      alert("Error disconnecting Google Drive: " + err.message);
+    }
+  }
+
+  // Window listener for popup OAuth completion
+  window.addEventListener("message", (e) => {
+    if (e.data?.type === "GOOGLE_DRIVE_CONNECTED") {
+      fetchStorageStatus();
+    }
+  });
+
+  // Wire Drive buttons
+  const connectDriveBtn = document.getElementById("connectGoogleDriveBtn");
+  const reconnectDriveBtn = document.getElementById("reconnectGoogleDriveBtn");
+  const disconnectDriveBtn = document.getElementById("disconnectGoogleDriveBtn");
+  const builderConnectDriveBtn = document.getElementById("builderConnectDriveBtn");
+  const modalConnectDriveBtn = document.getElementById("modalConnectDriveBtn");
+  const closeDrivePromptBtn = document.getElementById("closeDrivePromptBtn");
+  const drivePromptModal = document.getElementById("driveConnectRequiredModal");
+
+  if (connectDriveBtn) connectDriveBtn.addEventListener("click", triggerGoogleOAuth);
+  if (reconnectDriveBtn) reconnectDriveBtn.addEventListener("click", triggerGoogleOAuth);
+  if (disconnectDriveBtn) disconnectDriveBtn.addEventListener("click", disconnectGoogleDrive);
+  if (builderConnectDriveBtn) builderConnectDriveBtn.addEventListener("click", triggerGoogleOAuth);
+  if (modalConnectDriveBtn) modalConnectDriveBtn.addEventListener("click", triggerGoogleOAuth);
+  if (closeDrivePromptBtn) closeDrivePromptBtn.addEventListener("click", closeDriveConnectPromptModal);
+  if (drivePromptModal) {
+    drivePromptModal.addEventListener("click", (e) => {
+      if (e.target === drivePromptModal) closeDriveConnectPromptModal();
     });
   }
 
-  // Cloudinary Help Modal Logic
-  const openCloudinaryHelp = document.getElementById("openCloudinaryHelp");
-  const cloudinaryHelpModal = document.getElementById("cloudinaryHelpModal");
-  const closeCloudinaryHelpModal = document.getElementById(
-    "closeCloudinaryHelpModal",
-  );
+  // Initial fetch of storage status
+  fetchStorageStatus();
 
-  if (openCloudinaryHelp && cloudinaryHelpModal) {
-    openCloudinaryHelp.addEventListener("click", () => {
-      cloudinaryHelpModal.classList.add("show");
-    });
-    closeCloudinaryHelpModal.addEventListener("click", () => {
-      cloudinaryHelpModal.classList.remove("show");
-    });
-    cloudinaryHelpModal.addEventListener("click", (e) => {
-      if (e.target === cloudinaryHelpModal)
-        cloudinaryHelpModal.classList.remove("show");
+  // --- FORM TEMPLATES SYSTEM ---
+  let activeTemplateCategory = "all";
+  let templateSearchTerm = "";
+
+  const templatesModal = document.getElementById("templatesModal");
+  const closeTemplatesModalBtn = document.getElementById("closeTemplatesModalBtn");
+  const browseTemplatesBtn = document.getElementById("browseTemplatesBtn");
+  const builderBrowseTemplatesBtn = document.getElementById("builderBrowseTemplatesBtn");
+  const templateSearchInput = document.getElementById("templateSearchInput");
+  const templateCategoryPills = document.getElementById("templateCategoryPills");
+  const templatesGrid = document.getElementById("templatesGrid");
+  const templateDetailView = document.getElementById("templateDetailView");
+
+  function openTemplatesModal() {
+    if (!templatesModal) return;
+    activeTemplateCategory = "all";
+    templateSearchTerm = "";
+    if (templateSearchInput) templateSearchInput.value = "";
+    if (templateDetailView) templateDetailView.style.display = "none";
+    if (templatesGrid) templatesGrid.style.display = "grid";
+    renderCategoryPills();
+    renderTemplatesList();
+    templatesModal.classList.add("show");
+  }
+
+  function closeTemplatesModal() {
+    if (!templatesModal) return;
+    templatesModal.classList.remove("show");
+    if (templateDetailView) templateDetailView.style.display = "none";
+    if (templatesGrid) templatesGrid.style.display = "grid";
+  }
+
+  function renderCategoryPills() {
+    if (!templateCategoryPills) return;
+    templateCategoryPills.innerHTML = TEMPLATE_CATEGORIES.map((cat) => {
+      const isActive = cat.id === activeTemplateCategory;
+      const count =
+        cat.id === "all"
+          ? FORM_TEMPLATES.length
+          : FORM_TEMPLATES.filter((t) => t.category === cat.id).length;
+      return `
+        <button type="button" class="template-cat-pill ${isActive ? "active" : ""}" data-category="${cat.id}">
+          <i class="fa-solid ${cat.icon}"></i>
+          <span>${cat.label}</span>
+          <span style="opacity:0.75; font-size:0.75rem;">(${count})</span>
+        </button>
+      `;
+    }).join("");
+
+    templateCategoryPills.querySelectorAll(".template-cat-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        activeTemplateCategory = pill.dataset.category;
+        renderCategoryPills();
+        renderTemplatesList();
+      });
     });
   }
+
+  function renderTemplatesList() {
+    if (!templatesGrid) return;
+    const filtered = filterTemplates(activeTemplateCategory, templateSearchTerm);
+
+    if (filtered.length === 0) {
+      templatesGrid.innerHTML = `
+        <div style="grid-column: 1 / -1; text-align: center; padding: 48px 20px; color: var(--text-muted);">
+          <i class="fa-solid fa-file-circle-question" style="font-size: 2.5rem; margin-bottom: 12px; opacity: 0.5;"></i>
+          <h4 style="margin: 0 0 6px; font-size: 1.1rem; color: var(--text-main);">No templates found</h4>
+          <p style="margin: 0; font-size: 0.88rem;">Try adjusting your search query or choosing another category.</p>
+        </div>
+      `;
+      return;
+    }
+
+    templatesGrid.innerHTML = filtered
+      .map((tmpl) => {
+        const fieldCount = (tmpl.fields || []).length;
+        const previewFields = (tmpl.fields || []).slice(0, 4);
+        return `
+        <div class="template-card" data-template-id="${tmpl.id}">
+          <div class="template-card-top">
+            <div class="template-icon-badge" style="background: ${tmpl.color}15; color: ${tmpl.color};">
+              <i class="fa-solid ${tmpl.icon}"></i>
+            </div>
+            <span class="template-badge-pill">
+              <i class="fa-solid fa-list-check"></i> ${fieldCount} Fields
+            </span>
+          </div>
+
+          <div class="template-card-title">${tmpl.title}</div>
+          <div class="template-card-desc">${tmpl.summary}</div>
+
+          <div class="template-fields-preview">
+            ${previewFields
+              .map(
+                (f) =>
+                  `<span class="template-field-tag">${f.label.length > 22 ? f.label.substring(0, 20) + "..." : f.label}</span>`
+              )
+              .join("")}
+            ${fieldCount > 4 ? `<span class="template-field-tag">+${fieldCount - 4} more</span>` : ""}
+          </div>
+
+          <div class="template-card-actions">
+            <button type="button" class="btn btn-outline-secondary btn-sm preview-template-btn" data-template-id="${tmpl.id}">
+              <i class="fa-solid fa-eye"></i> Preview
+            </button>
+            <button type="button" class="btn btn-primary btn-sm use-template-btn" data-template-id="${tmpl.id}" style="background: ${tmpl.color}; border-color: ${tmpl.color};">
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Use Template
+            </button>
+          </div>
+        </div>
+      `;
+      })
+      .join("");
+
+    // Wire up preview and use buttons
+    templatesGrid.querySelectorAll(".preview-template-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        showTemplatePreview(btn.dataset.templateId);
+      });
+    });
+
+    templatesGrid.querySelectorAll(".use-template-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyTemplate(btn.dataset.templateId);
+      });
+    });
+  }
+
+  function showTemplatePreview(templateId) {
+    const tmpl = FORM_TEMPLATES.find((t) => t.id === templateId);
+    if (!tmpl || !templateDetailView || !templatesGrid) return;
+
+    templatesGrid.style.display = "none";
+    templateDetailView.style.display = "block";
+
+    templateDetailView.innerHTML = `
+      <div class="template-preview-view">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="backToTemplatesGridBtn">
+            <i class="fa-solid fa-arrow-left"></i> Back to Templates
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="previewUseTemplateBtn" style="background: ${tmpl.color}; border-color: ${tmpl.color}; font-weight: 600;">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Use This Template
+          </button>
+        </div>
+
+        <div class="template-preview-header">
+          <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 8px;">
+            <div class="template-icon-badge" style="background: ${tmpl.color}15; color: ${tmpl.color};">
+              <i class="fa-solid ${tmpl.icon}"></i>
+            </div>
+            <div>
+              <h3 style="margin: 0; font-size: 1.2rem; color: var(--text-main);">${tmpl.title}</h3>
+              <span style="font-size: 0.8rem; color: var(--text-muted);"><i class="fa-solid fa-palette"></i> Theme: ${tmpl.color}</span>
+            </div>
+          </div>
+          <p style="margin: 0; font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">${tmpl.design.formDescription || tmpl.summary}</p>
+        </div>
+
+        <div>
+          <h4 style="margin: 0 0 12px; font-size: 0.95rem; color: var(--text-main); display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-list-ol" style="color: var(--primary);"></i> Template Fields (${(tmpl.fields || []).length})
+          </h4>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            ${(tmpl.fields || [])
+              .map(
+                (f, idx) => `
+              <div class="template-field-item-preview">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <span style="font-size: 0.78rem; font-weight: 700; color: var(--text-muted); min-width: 20px;">${idx + 1}.</span>
+                  <div>
+                    <div class="field-label">${f.label} ${f.required ? '<span style="color: var(--theme-error, #ef4444);">*</span>' : ""}</div>
+                    ${f.description ? `<div style="font-size: 0.78rem; color: var(--text-muted);">${f.description}</div>` : ""}
+                    ${f.options && f.options.length ? `<div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 2px;">Options: ${f.options.map((o) => (typeof o === "object" ? o.label : o)).join(", ")}</div>` : ""}
+                  </div>
+                </div>
+                <span class="field-type-badge">${f.type}</span>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("backToTemplatesGridBtn")?.addEventListener("click", () => {
+      templateDetailView.style.display = "none";
+      templatesGrid.style.display = "grid";
+    });
+
+    document.getElementById("previewUseTemplateBtn")?.addEventListener("click", () => {
+      applyTemplate(tmpl.id);
+    });
+  }
+
+  async function applyTemplate(templateId) {
+    const tmpl = FORM_TEMPLATES.find((t) => t.id === templateId);
+    if (!tmpl) return;
+
+    // If existing form has fields, confirm with user
+    if (currentFields.length > 0) {
+      const confirmed = await window.CustomDialog.confirm(
+        `Applying template "${tmpl.title}" will replace current fields in the builder. Do you want to proceed?`
+      );
+      if (!confirmed) return;
+    }
+
+    // Instantiate template with unique field IDs
+    const { design, fields } = instantiateTemplate(tmpl);
+
+    // Set state
+    formMode = "create";
+    currentFormId = null;
+    currentFormSlug = null;
+    currentFields = fields;
+    currentDesign = {
+      ...currentDesign,
+      ...design,
+    };
+
+    // Update UI controls
+    if (formTitleInput) formTitleInput.value = currentDesign.formTitle;
+    if (webTitleInput) webTitleInput.value = currentDesign.webTitle || "";
+    const formDescArea = document.getElementById("formDescInput");
+    if (formDescArea) setRichValue(formDescArea, currentDesign.formDescription || "");
+    const themePicker = document.getElementById("themeColorPicker");
+    if (themePicker) {
+      try {
+        themePicker.value = currentDesign.themeColor;
+      } catch (_) {}
+    }
+    const colorInput = document.getElementById("colorValueInput");
+    if (colorInput) colorInput.value = currentDesign.themeColor;
+    const colorSwatch = document.getElementById("themeColorSwatch");
+    if (colorSwatch) colorSwatch.style.background = currentDesign.themeColor;
+    const respLimit = document.getElementById("responseLimitInput");
+    if (respLimit) respLimit.value = currentDesign.responseLimit || "";
+    setClosingDateValue(null);
+    const amr = document.getElementById("allowMultipleResponsesInput");
+    if (amr) amr.checked = currentDesign.allowMultipleResponses !== false;
+    setProtectionRadio(currentDesign.multipleResponseProtection || "standard");
+    updateProtectionVisibility();
+
+    // Re-render builder and active preview
+    syncAssetPreviews();
+    renderFieldBuilder();
+    updatePreview();
+
+    // Show builder tabs and switch
+    showFormTabs();
+    switchTab("builder");
+
+    // Close template modal
+    closeTemplatesModal();
+
+    // Show confirmation toast
+    const toast = document.createElement("div");
+    toast.style.cssText =
+      "position: fixed; bottom: 30px; right: 30px; background: var(--bg-card); color: var(--text-main); border: 1px solid var(--primary); padding: 14px 22px; border-radius: 10px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.25); z-index: 9999; display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 0.92rem; animation: modalSlideIn 0.25s ease;";
+    toast.innerHTML = `<i class="fa-solid fa-circle-check" style="color: #10b981; font-size: 1.2rem;"></i> Template "<b>${tmpl.title}</b>" loaded!`;
+    document.body.appendChild(toast);
+    setTimeout(() => {
+      if (document.body.contains(toast)) toast.remove();
+    }, 3500);
+
+    console.log(`Template applied: ${tmpl.id} (${fields.length} fields)`);
+  }
+
+  // Wire templates modal event listeners
+  browseTemplatesBtn?.addEventListener("click", openTemplatesModal);
+  builderBrowseTemplatesBtn?.addEventListener("click", openTemplatesModal);
+  closeTemplatesModalBtn?.addEventListener("click", closeTemplatesModal);
+  templatesModal?.addEventListener("click", (e) => {
+    if (e.target === templatesModal) closeTemplatesModal();
+  });
+  templateSearchInput?.addEventListener("input", (e) => {
+    templateSearchTerm = e.target.value;
+    renderTemplatesList();
+  });
+
+  window.openTemplatesModal = openTemplatesModal;
+  window.closeTemplatesModal = closeTemplatesModal;
+  window.applyTemplate = applyTemplate;
 
   // Media
   // Toggle logo upload section
@@ -2313,56 +3790,44 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // --- ASSET UPLOAD HELPER ---
+  // --- ASSET UPLOAD HELPER (Role-Based Storage: Drive / Cloudinary) ---
   async function uploadAsset(file) {
-    // 1. Try Cloudinary first
-    if (
-      currentDesign.cloudinary &&
-      currentDesign.cloudinary.cloudName &&
-      currentDesign.cloudinary.preset
-    ) {
-      try {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("upload_preset", currentDesign.cloudinary.preset);
-
-        const res = await axios(
-          `https://api.cloudinary.com/v1_1/${currentDesign.cloudinary.cloudName}/upload`,
-          {
-            method: "POST",
-            data: formData,
-          },
-        );
-
-        if ((res.status < 200 || res.status >= 300)) throw new Error("Cloudinary upload failed");
-        const data = res.data;
-        return data.secure_url; // Return URL
-      } catch (err) {
-        console.error("Cloudinary upload error:", err);
-        if (
-          !(await CustomDialog.confirm(
-            "Cloudinary upload failed. Fallback to local storage (slower)?",
-          ))
-        ) {
-          throw err;
-        }
-      }
-    } else {
-      // Warn if no Cloudinary
-      if (file.size > 500 * 1024) {
-        // 500KB warning
-        if (
-          !(await CustomDialog.confirm(
-            "Warning: You are uploading a large image without Cloudinary configured. This will slow down your form. Continue?",
-          ))
-        ) {
-          throw new Error("Upload cancelled");
-        }
-      }
+    const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+    if (!token) {
+      return await fileToBase64(file);
     }
 
-    // 2. Fallback to Base64
-    return await fileToBase64(file);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await axios(`${API_BASE}/api/storage/upload`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`
+        },
+        data: formData,
+        validateStatus: () => true
+      });
+
+      if (res.status === 403 && res.data?.error === "STORAGE_PROVIDER_NOT_ALLOWED") {
+        throw new Error(res.data.message || "Storage provider not allowed for your account.");
+      }
+
+      if (res.status === 400 && res.data?.error === "DRIVE_NOT_CONNECTED") {
+        openDriveConnectPromptModal();
+        throw new Error(res.data.message || "Please connect Google Drive to upload images and files.");
+      }
+
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(res.data?.message || res.data?.error || `Upload failed with status ${res.status}`);
+      }
+
+      return res.data.url;
+    } catch (err) {
+      console.error("Storage upload error:", err);
+      throw err;
+    }
   }
 
   // Handle light mode logo upload
@@ -2373,8 +3838,8 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const url = await uploadAsset(file);
           currentDesign.logoLight = url;
+          syncAssetPreviews();
           updatePreview();
-          alert("Light mode logo uploaded! Remember to save the form.");
         } catch (err) {
           console.error("Logo upload error:", err);
           if (err.message !== "Upload cancelled")
@@ -2392,8 +3857,8 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const url = await uploadAsset(file);
           currentDesign.logoDark = url;
+          syncAssetPreviews();
           updatePreview();
-          alert("Dark mode logo uploaded! Remember to save the form.");
         } catch (err) {
           console.error("Logo upload error:", err);
           if (err.message !== "Upload cancelled")
@@ -2403,28 +3868,36 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Remove logos
+  // Remove Light Logo
+  if (removeLogoLightBtn) {
+    removeLogoLightBtn.addEventListener("click", () => {
+      currentDesign.logoLight = null;
+      if (logoLightUpload) logoLightUpload.value = "";
+      syncAssetPreviews();
+      updatePreview();
+    });
+  }
+
+  // Remove Dark Logo
+  if (removeLogoDarkBtn) {
+    removeLogoDarkBtn.addEventListener("click", () => {
+      currentDesign.logoDark = null;
+      if (logoDarkUpload) logoDarkUpload.value = "";
+      syncAssetPreviews();
+      updatePreview();
+    });
+  }
+
+  // Remove both logos (legacy button support)
   if (removeLogosBtn) {
     removeLogosBtn.addEventListener("click", async () => {
       if (await CustomDialog.confirm("Remove both logos?")) {
         currentDesign.logoLight = null;
         currentDesign.logoDark = null;
-        logoLightUpload.value = "";
-        logoDarkUpload.value = "";
-        const logoLightLabel = document.getElementById("logoLightUploadLabel");
-        const logoDarkLabel = document.getElementById("logoDarkUploadLabel");
-        if (logoLightLabel) {
-          logoLightLabel.querySelector(".file-name").textContent =
-            "Click to upload light logo";
-          logoLightLabel.classList.remove("has-file");
-        }
-        if (logoDarkLabel) {
-          logoDarkLabel.querySelector(".file-name").textContent =
-            "Click to upload dark logo";
-          logoDarkLabel.classList.remove("has-file");
-        }
+        if (logoLightUpload) logoLightUpload.value = "";
+        if (logoDarkUpload) logoDarkUpload.value = "";
+        syncAssetPreviews();
         updatePreview();
-        alert("Logos removed! Remember to save the form.");
       }
     });
   }
@@ -2439,8 +3912,8 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const url = await uploadAsset(file);
           currentDesign.banner = url;
+          syncAssetPreviews();
           updatePreview();
-          alert("Banner uploaded! Remember to save the form.");
         } catch (err) {
           console.error("Banner upload error:", err);
           if (err.message !== "Upload cancelled")
@@ -2452,13 +3925,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Remove banner
   if (removeBannerBtn) {
-    removeBannerBtn.addEventListener("click", async () => {
-      if (await CustomDialog.confirm("Remove banner?")) {
-        currentDesign.banner = null;
-        bannerUpload.value = "";
-        updatePreview();
-        alert("Banner removed! Remember to save the form.");
-      }
+    removeBannerBtn.addEventListener("click", () => {
+      currentDesign.banner = null;
+      if (bannerUpload) bannerUpload.value = "";
+      syncAssetPreviews();
+      updatePreview();
     });
   }
   // Responses
@@ -3198,7 +4669,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // Restore Add Form button if we are in library tab
     const addFormBtn = document.getElementById("addFormBtn");
     if (addFormBtn) {
-      addFormBtn.style.display = "block";
+      addFormBtn.style.display = "inline-flex";
+    }
+    const browseTemplatesBtn = document.getElementById("browseTemplatesBtn");
+    if (browseTemplatesBtn) {
+      browseTemplatesBtn.style.display = "inline-flex";
     }
 
     const panel = document.getElementById("responsesPanel");
@@ -3231,6 +4706,7 @@ document.addEventListener("DOMContentLoaded", () => {
     filteredResponses = [];
     activeFilters = {};
     responseSearchQuery = "";
+    selectedResponseIds.clear();
     if (searchInput) searchInput.value = "";
     if (filterPanel) filterPanel.style.display = "none";
 
@@ -3254,6 +4730,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // Hide Add Form button while responses are open
     const addFormBtn = document.getElementById("addFormBtn");
     if (addFormBtn) addFormBtn.style.display = "none";
+    const browseTemplatesBtn = document.getElementById("browseTemplatesBtn");
+    if (browseTemplatesBtn) browseTemplatesBtn.style.display = "none";
 
     try {
       // 1. Fetch form schema (try local cache first for speed and reliability)
@@ -3319,6 +4797,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const metaEl = document.getElementById("responsesMeta");
 
     if (!responses || responses.length === 0) {
+      selectedResponseIds.clear();
+      updateResponsesBulkToolbar();
       metaEl.innerHTML = "";
       tableEl.innerHTML = `
             <div style="text-align:center; padding:60px 20px; color:var(--text-muted);">
@@ -3330,11 +4810,18 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
+    // Prune selections no longer in responses
+    const validIds = new Set(responses.map((r) => r.id));
+    selectedResponseIds.forEach((id) => {
+      if (!validIds.has(id)) selectedResponseIds.delete(id);
+    });
+
     // Meta info
     metaEl.innerHTML = `<b>Total Responses:</b> ${responses.length}`;
 
     // Build table using form schema
     let html = "<table><thead><tr>";
+    html += `<th style="width:44px; text-align:center;"><input type="checkbox" id="selectAllResponsesCheckbox" class="response-select-checkbox" title="Select all responses"></th>`;
     html += "<th>Submitted At</th>";
 
     // Use form fields for headers (show labels, not IDs)
@@ -3360,7 +4847,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Render rows
     responses.forEach((response) => {
-      html += `<tr data-id="${response.id}">`;
+      const isSelected = selectedResponseIds.has(response.id);
+      html += `<tr data-id="${response.id}" class="${isSelected ? "selected" : ""}">`;
+      html += `<td style="text-align:center;"><input type="checkbox" class="response-select-checkbox response-row-checkbox" data-id="${response.id}" ${isSelected ? "checked" : ""} title="Select response"></td>`;
       html += `<td>${new Date(response.submitted_at).toLocaleString()}</td>`;
 
       // Map response data using field IDs from schema
@@ -3377,10 +4866,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (field.type === "file" && value && value.startsWith("http")) {
           const filename = getDisplayFilename(value, response, formFields);
           const isImg = /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(filename);
-          // For preview/download, we still use the actual URL, but we show the nice name
-          // And for single file download, we might want to suggest the nice name if possible
-          // The downloadSingleFile function logic handles blob download, we can't easily force name there without extra work,
-          // but let's pass it if we update that function too. For now, just display name.
 
           displayValue = `
         <div style="display:flex; align-items:center; gap:8px;">
@@ -3435,6 +4920,73 @@ document.addEventListener("DOMContentLoaded", () => {
     html += "</tbody></table>";
     tableEl.innerHTML = html;
 
+    function updateResponsesBulkToolbar() {
+      const count = selectedResponseIds.size;
+      const total = responses ? responses.length : 0;
+      const bulkBtn = document.getElementById("bulkDeleteResponsesBtn");
+      const countSpan = document.getElementById("bulkDeleteResponsesCount");
+      const selectAllCb = document.getElementById("selectAllResponsesCheckbox");
+
+      if (bulkBtn) {
+        if (count > 0) {
+          bulkBtn.style.display = "inline-flex";
+          if (countSpan) countSpan.textContent = count;
+        } else {
+          bulkBtn.style.display = "none";
+        }
+      }
+
+      if (selectAllCb) {
+        if (count > 0 && count === total) {
+          selectAllCb.checked = true;
+          selectAllCb.indeterminate = false;
+        } else if (count > 0) {
+          selectAllCb.checked = false;
+          selectAllCb.indeterminate = true;
+        } else {
+          selectAllCb.checked = false;
+          selectAllCb.indeterminate = false;
+        }
+      }
+    }
+
+    // Wire up select all checkbox
+    const selectAllRespCb = document.getElementById("selectAllResponsesCheckbox");
+    if (selectAllRespCb) {
+      selectAllRespCb.onchange = (e) => {
+        const checked = e.target.checked;
+        responses.forEach((r) => {
+          if (checked) selectedResponseIds.add(r.id);
+          else selectedResponseIds.delete(r.id);
+        });
+        tableEl.querySelectorAll(".response-row-checkbox").forEach((cb) => {
+          cb.checked = checked;
+          const tr = cb.closest("tr");
+          if (tr) {
+            if (checked) tr.classList.add("selected");
+            else tr.classList.remove("selected");
+          }
+        });
+        updateResponsesBulkToolbar();
+      };
+    }
+
+    // Wire up row checkboxes
+    tableEl.querySelectorAll(".response-row-checkbox").forEach((cb) => {
+      cb.onchange = (e) => {
+        const id = parseInt(cb.dataset.id, 10);
+        const tr = cb.closest("tr");
+        if (cb.checked) {
+          selectedResponseIds.add(id);
+          if (tr) tr.classList.add("selected");
+        } else {
+          selectedResponseIds.delete(id);
+          if (tr) tr.classList.remove("selected");
+        }
+        updateResponsesBulkToolbar();
+      };
+    });
+
     // Wire up individual edit buttons
     tableEl.querySelectorAll(".edit-response-row").forEach((btn) => {
       btn.onclick = () => {
@@ -3471,6 +5023,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if ((res.status < 200 || res.status >= 300)) throw new Error("Failed to delete response");
 
+            selectedResponseIds.delete(parseInt(responseId, 10));
             // Refresh table
             openResponsesPanel(currentFormSlug);
           } catch (err) {
@@ -3482,6 +5035,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       };
     });
+
+    updateResponsesBulkToolbar();
   }
 
   // --- COLUMN ZIP DOWNLOAD ---
@@ -3826,6 +5381,61 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   document
+    .getElementById("bulkDeleteResponsesBtn")
+    ?.addEventListener("click", async () => {
+      if (!currentFormSlug) return;
+      const ids = Array.from(selectedResponseIds);
+      if (ids.length === 0) return;
+
+      if (
+        !(await CustomDialog.confirm(
+          `Are you sure you want to delete ${ids.length} selected response(s)? This action cannot be undone.`,
+        ))
+      ) {
+        return;
+      }
+
+      const btn = document.getElementById("bulkDeleteResponsesBtn");
+      const originalHtml = btn ? btn.innerHTML : "";
+
+      try {
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML =
+            `<i class="fa-solid fa-spinner fa-spin"></i> Deleting (${ids.length})...`;
+        }
+
+        const token = localStorage.getItem("adminToken");
+        const res = await axios(
+          `${API_BASE}/api/forms/${currentFormSlug}/responses/bulk-delete`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            data: JSON.stringify({ ids }),
+          },
+        );
+
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error("Failed to delete selected responses");
+        }
+
+        selectedResponseIds.clear();
+        openResponsesPanel(currentFormSlug);
+      } catch (err) {
+        console.error("Bulk delete responses error:", err);
+        alert(`Failed to delete responses: ${err.message}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        }
+      }
+    });
+
+  document
     .getElementById("clearResponsesBtn")
     ?.addEventListener("click", async () => {
       if (!currentFormSlug) return;
@@ -4022,131 +5632,962 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===================================================================
-  // TEAM MANAGEMENT (Superadmin only)
+  // USER QUOTA & DASHBOARD OVERVIEW
+  // ===================================================================
+  async function loadUserQuota() {
+    const card = document.getElementById("userQuotaCard");
+    if (!card) return;
+    try {
+      const res = await axios(API_BASE + "/api/user/me");
+      if (res.status !== 200 || !res.data || !res.data.success) return;
+      const { user, quota } = res.data;
+
+      const isSuperAdminUser = user.role === "superadmin";
+
+      const badge = document.getElementById("userPlanBadge");
+      if (badge) {
+        if (isSuperAdminUser) {
+          badge.textContent = "SUPERADMIN";
+          badge.style.background = "linear-gradient(135deg, #f59e0b, #ef4444)";
+        } else if (user.plan === "pro") {
+          badge.textContent = "PRO";
+          badge.style.background = "linear-gradient(135deg, #6366f1, #a855f7)";
+        } else if (user.plan === "admin") {
+          badge.textContent = "ADMIN";
+          badge.style.background = "#059669";
+        } else {
+          badge.textContent = (user.plan || "free").toUpperCase();
+          badge.style.background = "var(--primary)";
+        }
+      }
+
+      // Forms
+      const formsUsed = quota.forms?.used || 0;
+      const formsLimit = quota.forms?.limit ?? 10;
+      const isUnlimitedForms = isSuperAdminUser || formsLimit >= 100000;
+      const formsLimitStr = isUnlimitedForms ? "Unlimited" : formsLimit;
+      const formsPct = isUnlimitedForms ? 0 : Math.min(100, Math.round((formsUsed / formsLimit) * 100));
+      const formsText = document.getElementById("quotaFormsText");
+      const formsBar = document.getElementById("quotaFormsBar");
+      if (formsText) formsText.textContent = `${formsUsed} / ${formsLimitStr}`;
+      if (formsBar) formsBar.style.width = `${formsPct}%`;
+
+      // Responses
+      const respUsed = quota.responses?.used || 0;
+      const respLimit = quota.responses?.limit ?? 5000;
+      const isUnlimitedResp = isSuperAdminUser || respLimit >= 1000000;
+      const respLimitStr = isUnlimitedResp ? "Unlimited" : respLimit.toLocaleString();
+      const respPct = isUnlimitedResp ? 0 : Math.min(100, Math.round((respUsed / respLimit) * 100));
+      const respText = document.getElementById("quotaResponsesText");
+      const respBar = document.getElementById("quotaResponsesBar");
+      if (respText) respText.textContent = `${respUsed.toLocaleString()} / ${respLimitStr}`;
+      if (respBar) respBar.style.width = `${respPct}%`;
+
+      // Storage
+      const storageUsedBytes = quota.storageBytes?.used || 0;
+      const storageLimitBytes = quota.storageBytes?.limit || 100 * 1024 * 1024;
+      const storageUsedMB = (storageUsedBytes / (1024 * 1024)).toFixed(1);
+      const storageLimitMB = (storageLimitBytes / (1024 * 1024)).toFixed(0);
+      const isUnlimitedStorage = isSuperAdminUser || storageLimitBytes >= 100 * 1024 * 1024 * 1024;
+      const storageLimitStr = isUnlimitedStorage ? "Unlimited" : `${storageLimitMB} MB`;
+      const storagePct = isUnlimitedStorage ? 0 : Math.min(100, Math.round((storageUsedBytes / storageLimitBytes) * 100));
+      const storageText = document.getElementById("quotaStorageText");
+      const storageBar = document.getElementById("quotaStorageBar");
+      if (storageText) storageText.textContent = `${storageUsedMB} MB / ${storageLimitStr}`;
+      if (storageBar) storageBar.style.width = `${storagePct}%`;
+
+      // Warning Badge — never show for superadmin
+      const warningBadge = document.getElementById("quotaWarningBadge");
+      if (warningBadge) {
+        if (!isSuperAdminUser && (formsPct >= 80 || respPct >= 80 || storagePct >= 80)) {
+          warningBadge.style.display = "inline-flex";
+        } else {
+          warningBadge.style.display = "none";
+        }
+      }
+    } catch (err) {
+      console.error("loadUserQuota error:", err);
+    }
+  }
+
+  // ===================================================================
+  // USER MANAGEMENT (Superadmin only)
   // ===================================================================
 
-  let currentTeamMembers = [];
+  let currentAdminUsers = [];
+  let usersCurrentPage = 1;
+  const usersPageLimit = 20;
+  let usersTotalCount = 0;
+  let selectedUserIds = new Set();
+  let activeModalTarget = null; // { id, username, plan, isBulk, userIds, count }
 
   if (isSuperAdmin) {
+    initUserManagement();
+  }
+
+  function updateUsersBulkToolbar() {
+    const toolbar = document.getElementById("usersBulkToolbar");
+    const countBadge = document.getElementById("selectedUsersCountBadge");
+    const bulkDeleteBtn = document.getElementById("bulkDeleteUsersBtn");
+    const bulkDeleteCount = document.getElementById("bulkDeleteUsersCount");
+    const tableHeaderSelectAll = document.getElementById("tableHeaderSelectAllUsers");
+
+    if (!toolbar) return;
+
+    const selectableUsers = currentAdminUsers.filter((u) => {
+      const isProtected = u.role === "superadmin" || u.username === "admin" || u.username === currentUsername;
+      const isDeleted = u.status === "deleted";
+      return !isProtected && !isDeleted;
+    });
+
+    const count = selectedUserIds.size;
+    const totalSelectable = selectableUsers.length;
+
+    if (count > 0) {
+      toolbar.style.display = "flex";
+      if (countBadge) countBadge.textContent = `${count} selected`;
+      if (bulkDeleteCount) bulkDeleteCount.textContent = count;
+      if (bulkDeleteBtn) bulkDeleteBtn.disabled = false;
+
+      const isAllSelected = totalSelectable > 0 && selectableUsers.every((u) => selectedUserIds.has(String(u.id)));
+      const isSomeSelected = selectableUsers.some((u) => selectedUserIds.has(String(u.id)));
+
+      if (tableHeaderSelectAll) {
+        if (isAllSelected) {
+          tableHeaderSelectAll.checked = true;
+          tableHeaderSelectAll.indeterminate = false;
+        } else if (isSomeSelected) {
+          tableHeaderSelectAll.checked = false;
+          tableHeaderSelectAll.indeterminate = true;
+        } else {
+          tableHeaderSelectAll.checked = false;
+          tableHeaderSelectAll.indeterminate = false;
+        }
+      }
+    } else {
+      toolbar.style.display = "none";
+      if (tableHeaderSelectAll) {
+        tableHeaderSelectAll.checked = false;
+        tableHeaderSelectAll.indeterminate = false;
+      }
+    }
+  }
+
+  function initUserManagement() {
+    const toggleCreateUserBoxBtn = document.getElementById("toggleCreateUserBoxBtn");
+    const cancelCreateUserBtn = document.getElementById("cancelCreateUserBtn");
+    const createUserContainer = document.getElementById("createUserContainer");
     const createAdminUserBtn = document.getElementById("createAdminUserBtn");
     const refreshTeamBtn = document.getElementById("refreshTeamBtn");
     const teamSearchInput = document.getElementById("teamSearchInput");
+    const userStatusFilter = document.getElementById("userStatusFilter");
+    const userPlanFilter = document.getElementById("userPlanFilter");
+    const usersPrevPageBtn = document.getElementById("usersPrevPageBtn");
+    const usersNextPageBtn = document.getElementById("usersNextPageBtn");
+
+    // Bulk Toolbar elements
+    const cancelSelectUsersBtn = document.getElementById("cancelSelectUsersBtn");
+    const bulkDeleteUsersBtn = document.getElementById("bulkDeleteUsersBtn");
+
+    if (cancelSelectUsersBtn) {
+      cancelSelectUsersBtn.addEventListener("click", () => {
+        selectedUserIds.clear();
+        document.querySelectorAll("#teamMembersList .user-row-checkbox").forEach((cb) => {
+          cb.checked = false;
+          const tr = cb.closest("tr");
+          if (tr) tr.classList.remove("selected");
+        });
+        updateUsersBulkToolbar();
+      });
+    }
+
+    if (bulkDeleteUsersBtn) {
+      bulkDeleteUsersBtn.addEventListener("click", () => {
+        const checkedBoxes = Array.from(document.querySelectorAll("#teamMembersList .user-row-checkbox:checked"));
+        const targetIds = checkedBoxes.map((cb) => String(cb.dataset.id));
+        const targetUsernames = checkedBoxes.map((cb) => cb.dataset.username || cb.dataset.id);
+
+        if (targetIds.length === 0) return;
+
+        activeModalTarget = {
+          isBulk: true,
+          userIds: targetIds,
+          count: targetIds.length,
+          usernames: targetUsernames,
+        };
+
+        const modalTitle = document.getElementById("deleteUserModalTitle");
+        const modalWarning = document.getElementById("deleteUserModalWarning");
+        const reasonInput = document.getElementById("deleteReasonInput");
+        const confirmBtn = document.getElementById("confirmDeleteUserBtn");
+
+        if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Bulk Delete Users';
+        if (modalWarning) {
+          const namesList = targetUsernames.map((u) => `<strong>@${escapeHtml(u)}</strong>`).join(", ");
+          modalWarning.innerHTML = `Deleting ${targetIds.length} user account(s): ${namesList}. Their usernames & emails will be permanently reserved and accounts soft-deleted to preserve response audit history.`;
+        }
+        if (confirmBtn) confirmBtn.textContent = `Delete ${targetIds.length} Accounts`;
+        if (reasonInput) reasonInput.value = "";
+
+        const modal = document.getElementById("deleteUserModal");
+        if (modal) modal.classList.add("show");
+      });
+    }
+
+    // Modal elements
+    const banModal = document.getElementById("banUserModal");
+    const closeBanUserBtn = document.getElementById("closeBanUserBtn");
+    const cancelBanUserBtn = document.getElementById("cancelBanUserBtn");
+    const confirmBanUserBtn = document.getElementById("confirmBanUserBtn");
+
+    const deleteModal = document.getElementById("deleteUserModal");
+    const closeDeleteUserBtn = document.getElementById("closeDeleteUserBtn");
+    const cancelDeleteUserBtn = document.getElementById("cancelDeleteUserBtn");
+    const confirmDeleteUserBtn = document.getElementById("confirmDeleteUserBtn");
+
+    const planModal = document.getElementById("changePlanModal");
+    const closeChangePlanBtn = document.getElementById("closeChangePlanBtn");
+    const cancelChangePlanBtn = document.getElementById("cancelChangePlanBtn");
+    const confirmChangePlanBtn = document.getElementById("confirmChangePlanBtn");
+
+    const limitsModal = document.getElementById("customLimitsModal");
+    const closeCustomLimitsBtn = document.getElementById("closeCustomLimitsBtn");
+    const cancelCustomLimitsBtn = document.getElementById("cancelCustomLimitsBtn");
+    const confirmCustomLimitsBtn = document.getElementById("confirmCustomLimitsBtn");
+
+    // Toggle Create Box
+    if (toggleCreateUserBoxBtn && createUserContainer) {
+      toggleCreateUserBoxBtn.addEventListener("click", () => {
+        const isHidden = createUserContainer.style.display === "none" || !createUserContainer.style.display;
+        createUserContainer.style.display = isHidden ? "block" : "none";
+        toggleCreateUserBoxBtn.innerHTML = isHidden
+          ? '<i class="fa-solid fa-xmark"></i> Close'
+          : '<i class="fa-solid fa-user-plus"></i> Add User';
+      });
+    }
+
+    if (cancelCreateUserBtn && createUserContainer) {
+      cancelCreateUserBtn.addEventListener("click", () => {
+        createUserContainer.style.display = "none";
+        if (toggleCreateUserBoxBtn) {
+          toggleCreateUserBoxBtn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Add User';
+        }
+      });
+    }
 
     if (createAdminUserBtn) {
       createAdminUserBtn.addEventListener("click", () => createAdminUser());
     }
+
     if (refreshTeamBtn) {
-      refreshTeamBtn.addEventListener("click", () => loadAdminUsers());
+      refreshTeamBtn.addEventListener("click", () => loadAdminUsers(usersCurrentPage));
     }
+
+    let searchDebounceTimer = null;
     if (teamSearchInput) {
-      teamSearchInput.addEventListener("input", (e) => {
-        const query = e.target.value.toLowerCase();
-        const filtered = currentTeamMembers.filter((user) =>
-          user.username.toLowerCase().includes(query),
-        );
-        renderAdminUsers(filtered);
+      teamSearchInput.addEventListener("input", () => {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(() => {
+          usersCurrentPage = 1;
+          loadAdminUsers(1);
+        }, 300);
       });
     }
+
+    if (userStatusFilter) {
+      userStatusFilter.addEventListener("change", () => {
+        usersCurrentPage = 1;
+        loadAdminUsers(1);
+      });
+    }
+
+    if (userPlanFilter) {
+      userPlanFilter.addEventListener("change", () => {
+        usersCurrentPage = 1;
+        loadAdminUsers(1);
+      });
+    }
+
+    if (usersPrevPageBtn) {
+      usersPrevPageBtn.addEventListener("click", () => {
+        if (usersCurrentPage > 1) {
+          usersCurrentPage--;
+          loadAdminUsers(usersCurrentPage);
+        }
+      });
+    }
+
+    if (usersNextPageBtn) {
+      usersNextPageBtn.addEventListener("click", () => {
+        if (usersCurrentPage * usersPageLimit < usersTotalCount) {
+          usersCurrentPage++;
+          loadAdminUsers(usersCurrentPage);
+        }
+      });
+    }
+
+    // Modal Close handlers
+    const closeAllModals = () => {
+      [banModal, deleteModal, planModal, limitsModal].forEach(m => m && m.classList.remove("show"));
+      activeModalTarget = null;
+    };
+
+    [closeBanUserBtn, cancelBanUserBtn].forEach(b => b && b.addEventListener("click", closeAllModals));
+    [closeDeleteUserBtn, cancelDeleteUserBtn].forEach(b => b && b.addEventListener("click", closeAllModals));
+    [closeChangePlanBtn, cancelChangePlanBtn].forEach(b => b && b.addEventListener("click", closeAllModals));
+    [closeCustomLimitsBtn, cancelCustomLimitsBtn].forEach(b => b && b.addEventListener("click", closeAllModals));
+
+    // Ban Confirm
+    if (confirmBanUserBtn) {
+      confirmBanUserBtn.addEventListener("click", async () => {
+        if (!activeModalTarget) return;
+        const reason = (document.getElementById("banReasonInput")?.value || "").trim();
+        if (!reason || reason.length < 3) {
+          alert("A valid ban reason of at least 3 characters is required.");
+          return;
+        }
+        confirmBanUserBtn.disabled = true;
+        confirmBanUserBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Banning...';
+        try {
+          const res = await axios(API_BASE + `/api/admin/users/${activeModalTarget.id}/ban`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            data: JSON.stringify({ reason })
+          });
+          if (res.status >= 200 && res.status < 300) {
+            closeAllModals();
+            await loadAdminUsers(usersCurrentPage);
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to ban user.");
+          }
+        } catch (err) {
+          alert("Network error: " + err.message);
+        } finally {
+          confirmBanUserBtn.disabled = false;
+          confirmBanUserBtn.innerHTML = "Confirm Ban";
+        }
+      });
+    }
+
+    // Delete Confirm (Single or Bulk)
+    if (confirmDeleteUserBtn) {
+      confirmDeleteUserBtn.addEventListener("click", async () => {
+        if (!activeModalTarget) return;
+        const reason = (document.getElementById("deleteReasonInput")?.value || "").trim();
+        if (!reason || reason.length < 3) {
+          alert("A valid reason of at least 3 characters is required.");
+          return;
+        }
+
+        const isBulk = Boolean(activeModalTarget.isBulk);
+        confirmDeleteUserBtn.disabled = true;
+        confirmDeleteUserBtn.innerHTML = isBulk
+          ? `<i class="fa-solid fa-spinner fa-spin"></i> Deleting (${activeModalTarget.count})...`
+          : '<i class="fa-solid fa-spinner fa-spin"></i> Deleting...';
+
+        try {
+          let res;
+          if (isBulk) {
+            res = await axios(API_BASE + "/api/admin/users/bulk-delete", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              data: JSON.stringify({ userIds: activeModalTarget.userIds, reason })
+            });
+          } else {
+            res = await axios(API_BASE + `/api/admin/users/${activeModalTarget.id}`, {
+              method: "DELETE",
+              headers: { "Content-Type": "application/json" },
+              data: JSON.stringify({ reason })
+            });
+          }
+
+          if (res.status >= 200 && res.status < 300) {
+            if (isBulk) {
+              selectedUserIds.clear();
+            } else {
+              selectedUserIds.delete(String(activeModalTarget.id));
+            }
+            closeAllModals();
+            await loadAdminUsers(usersCurrentPage);
+            if (isBulk && res.data?.message) {
+              alert(res.data.message);
+            }
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to delete user(s).");
+          }
+        } catch (err) {
+          alert("Network error: " + (err.response?.data?.error || err.message));
+        } finally {
+          confirmDeleteUserBtn.disabled = false;
+          confirmDeleteUserBtn.textContent = "Delete Account";
+        }
+      });
+    }
+
+    // Change Plan Confirm
+    if (confirmChangePlanBtn) {
+      confirmChangePlanBtn.addEventListener("click", async () => {
+        if (!activeModalTarget) return;
+        const plan = document.getElementById("userPlanSelect")?.value || "free";
+        confirmChangePlanBtn.disabled = true;
+        confirmChangePlanBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Updating...';
+        try {
+          const res = await axios(API_BASE + `/api/admin/users/${activeModalTarget.id}/plan`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            data: JSON.stringify({ plan })
+          });
+          if (res.status >= 200 && res.status < 300) {
+            closeAllModals();
+            await loadAdminUsers(usersCurrentPage);
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to change plan.");
+          }
+        } catch (err) {
+          alert("Network error: " + err.message);
+        } finally {
+          confirmChangePlanBtn.disabled = false;
+          confirmChangePlanBtn.innerHTML = "Update Plan";
+        }
+      });
+    }
+
+    // Custom Limits Confirm
+    if (confirmCustomLimitsBtn) {
+      confirmCustomLimitsBtn.addEventListener("click", async () => {
+        if (!activeModalTarget) return;
+        const getIntVal = (id) => {
+          const v = document.getElementById(id)?.value?.trim();
+          return v ? parseInt(v, 10) : undefined;
+        };
+
+        const maxForms = getIntVal("limitMaxForms");
+        const maxPages = getIntVal("limitMaxPages");
+        const maxFields = getIntVal("limitMaxFields");
+        const maxRespForm = getIntVal("limitMaxRespForm");
+        const maxTotalResp = getIntVal("limitMaxTotalResp");
+        const storageMB = getIntVal("limitMaxStorageMB");
+        const maxStorageBytes = storageMB ? storageMB * 1024 * 1024 : undefined;
+
+        const payload = {};
+        if (maxForms !== undefined) payload.max_forms = maxForms;
+        if (maxPages !== undefined) payload.max_pages_per_form = maxPages;
+        if (maxFields !== undefined) payload.max_fields_per_form = maxFields;
+        if (maxRespForm !== undefined) payload.max_responses_per_form = maxRespForm;
+        if (maxTotalResp !== undefined) payload.max_total_responses = maxTotalResp;
+        if (maxStorageBytes !== undefined) payload.max_storage_bytes = maxStorageBytes;
+
+        confirmCustomLimitsBtn.disabled = true;
+        confirmCustomLimitsBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+        try {
+          const res = await axios(API_BASE + `/api/admin/users/${activeModalTarget.id}/limits`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            data: JSON.stringify(payload)
+          });
+          if (res.status >= 200 && res.status < 300) {
+            closeAllModals();
+            await loadAdminUsers(usersCurrentPage);
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to update limits.");
+          }
+        } catch (err) {
+          alert("Network error: " + err.message);
+        } finally {
+          confirmCustomLimitsBtn.disabled = false;
+          confirmCustomLimitsBtn.innerHTML = "Save Overrides";
+        }
+      });
+    }
+
+    // Initial load
+    loadAdminUsers(1);
   }
 
-  async function loadAdminUsers() {
+  async function loadAdminUsers(page = 1) {
+    selectedUserIds.clear();
+    updateUsersBulkToolbar();
+
     const listEl = document.getElementById("teamMembersList");
     if (!listEl) return;
     listEl.innerHTML =
-      '<p style="color:var(--text-muted); text-align:center; padding:20px 0;"><i class="fa-solid fa-spinner fa-spin"></i> Loading\u2026</p>';
+      '<p style="color:var(--text-muted); text-align:center; padding:20px 0;"><i class="fa-solid fa-spinner fa-spin"></i> Loading users&hellip;</p>';
+
+    const search = (document.getElementById("teamSearchInput")?.value || "").trim();
+    const status = document.getElementById("userStatusFilter")?.value || "all";
+    const plan = document.getElementById("userPlanFilter")?.value || "all";
+
+    const params = new URLSearchParams();
+    params.set("page", page);
+    params.set("limit", usersPageLimit);
+    if (search) params.set("search", search);
+    if (status && status !== "all") params.set("status", status);
+    if (plan && plan !== "all") params.set("plan", plan);
 
     try {
-      const res = await axios(API_BASE + "/api/admin/users");
-      if ((res.status < 200 || res.status >= 300)) throw new Error(`Failed to load users: ${res.status}`);
-      const users = res.data;
-      currentTeamMembers = users;
-      renderAdminUsers(currentTeamMembers);
+      const res = await axios(API_BASE + `/api/admin/users?${params.toString()}`);
+      if (res.status < 200 || res.status >= 300) throw new Error(res.data?.message || `Error ${res.status}`);
+      const data = res.data;
+      currentAdminUsers = data.users || [];
+      usersTotalCount = data.pagination?.total || 0;
+      usersCurrentPage = page;
+      renderAdminUsers(currentAdminUsers);
+      updateUsersPagination();
     } catch (err) {
       console.error("loadAdminUsers error:", err);
       listEl.innerHTML = `<p style="color:var(--danger); text-align:center; padding:20px 0;">${err.message}</p>`;
     }
   }
 
+  function updateUsersPagination() {
+    const summary = document.getElementById("usersPaginationSummary");
+    const prevBtn = document.getElementById("usersPrevPageBtn");
+    const nextBtn = document.getElementById("usersNextPageBtn");
+
+    const start = usersTotalCount === 0 ? 0 : (usersCurrentPage - 1) * usersPageLimit + 1;
+    const end = Math.min(usersCurrentPage * usersPageLimit, usersTotalCount);
+
+    if (summary) summary.textContent = `Showing ${start}–${end} of ${usersTotalCount} users`;
+    if (prevBtn) prevBtn.disabled = usersCurrentPage <= 1;
+    if (nextBtn) nextBtn.disabled = usersCurrentPage * usersPageLimit >= usersTotalCount;
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 KB";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
   function renderAdminUsers(users) {
     const listEl = document.getElementById("teamMembersList");
     if (!listEl) return;
 
-    if (!users || users.length === 0) {
+    const statusFilter = document.getElementById("userStatusFilter")?.value || "all";
+    const filteredUsers = statusFilter === "deleted"
+      ? (users || [])
+      : (users || []).filter((u) => u.status !== "deleted");
+
+    if (!filteredUsers || filteredUsers.length === 0) {
       listEl.innerHTML =
-        '<p style="color:var(--text-muted); text-align:center; padding:20px 0;">No team members yet. Create one above.</p>';
+        '<p style="color:var(--text-muted); text-align:center; padding:24px 0;">No users found matching current filters.</p>';
       return;
     }
 
     const table = document.createElement("table");
-    table.style.cssText =
-      "width:100%; border-collapse:collapse; font-size:0.9rem;";
+    table.style.cssText = "width:100%; border-collapse:collapse; font-size:0.875rem;";
     table.innerHTML = `
-            <thead>
-                <tr style="border-bottom:2px solid var(--border);">
-                    <th style="text-align:left; padding:10px 8px; font-weight:600; color:var(--text-muted);">Username</th>
-                    <th style="text-align:left; padding:10px 8px; font-weight:600; color:var(--text-muted);">Created</th>
-                    <th style="text-align:right; padding:10px 8px;"></th>
-                </tr>
-            </thead>
-            <tbody id="teamUsersBody"></tbody>
-        `;
+      <thead>
+        <tr style="border-bottom:2px solid var(--border); color:var(--text-muted); text-align:left;">
+          <th style="padding:10px 8px; width:36px; text-align:center;">
+            <input type="checkbox" id="tableHeaderSelectAllUsers" class="user-select-checkbox" title="Select / deselect all selectable users on this page">
+          </th>
+          <th style="padding:10px 8px; font-weight:600;">User</th>
+          <th style="padding:10px 8px; font-weight:600;">Email</th>
+          <th style="padding:10px 8px; font-weight:600;">Plan</th>
+          <th style="padding:10px 8px; font-weight:600;">Status</th>
+          <th style="padding:10px 8px; font-weight:600; text-align:center;">Forms</th>
+          <th style="padding:10px 8px; font-weight:600; text-align:center;">Responses</th>
+          <th style="padding:10px 8px; font-weight:600;">Storage</th>
+          <th style="padding:10px 8px; font-weight:600;">Created</th>
+          <th style="padding:10px 8px; font-weight:600; text-align:right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="usersTableTbody"></tbody>
+    `;
 
-    const tbody = table.querySelector("#teamUsersBody");
-    users.forEach((user) => {
+    const tbody = table.querySelector("#usersTableTbody");
+    filteredUsers.forEach((user) => {
       const tr = document.createElement("tr");
       tr.style.borderBottom = "1px solid var(--border)";
-      const created = user.created_at
-        ? new Date(user.created_at).toLocaleDateString()
-        : "Unknown";
+
+      const isProtected = user.role === "superadmin" || user.username === "admin" || user.username === currentUsername;
+      const isDeleted = user.status === "deleted";
+      const isBanned = user.status === "banned";
+
+      const created = user.created_at ? new Date(user.created_at).toLocaleDateString() : "—";
+      const formsCount = user.form_count ?? 0;
+      const respCount = user.response_count ?? 0;
+      const storageFormatted = formatBytes(user.storage_used_bytes);
+
+      // Checkbox column
+      let checkboxCell = "";
+      if (isProtected) {
+        checkboxCell = `<input type="checkbox" disabled style="opacity:0.3; cursor:not-allowed;" title="Super-admin account cannot be deleted">`;
+      } else if (isDeleted) {
+        checkboxCell = `<input type="checkbox" disabled style="opacity:0.3; cursor:not-allowed;" title="Account is already deleted">`;
+      } else {
+        const isChecked = selectedUserIds.has(String(user.id));
+        if (isChecked) tr.classList.add("selected");
+        checkboxCell = `<input type="checkbox" class="user-row-checkbox" data-id="${user.id}" data-username="${escapeHtml(user.username)}" ${isChecked ? 'checked' : ''}>`;
+      }
+
+      // Status badge styling
+      let statusBadge = `<span style="background:rgba(16,185,129,0.15); color:#059669; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:600; text-transform:uppercase;">Active</span>`;
+      if (isBanned) {
+        statusBadge = `<span style="background:rgba(220,38,38,0.15); color:#dc2626; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:600; text-transform:uppercase;" title="${escapeHtml(user.ban_reason || 'Banned')}">Banned</span>`;
+      } else if (isDeleted) {
+        statusBadge = `<span style="background:rgba(107,114,128,0.15); color:#6b7280; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:600; text-transform:uppercase;">Deleted</span>`;
+      }
+
+      // Plan badge styling
+      let planColor = "var(--primary)";
+      if (user.plan === "pro") planColor = "#6366f1";
+      if (user.plan === "admin") planColor = "#059669";
+      const planBadge = `<span style="background:${planColor}; color:#fff; padding:2px 8px; border-radius:12px; font-size:0.75rem; font-weight:600; text-transform:uppercase;">${user.plan || "free"}</span>`;
+
+      // Actions
+      let actionsHtml = "";
+      if (isProtected) {
+        actionsHtml = `<span style="color:var(--text-muted); font-size:0.75rem; font-style:italic;"><i class="fa-solid fa-shield-halved"></i> Protected</span>`;
+      } else if (isDeleted) {
+        actionsHtml = `<span style="color:var(--text-muted); font-size:0.75rem; font-style:italic;">Reserved</span>`;
+      } else if (isBanned) {
+        actionsHtml = `
+          <div style="display:inline-flex; gap:6px; justify-content:flex-end;">
+            <button class="btn btn-xs btn-outline-success unban-user-action-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" title="Unban User">
+              <i class="fa-solid fa-unlock"></i> Unban
+            </button>
+            <button class="btn btn-xs btn-outline-danger open-delete-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" title="Delete User">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        `;
+      } else {
+        actionsHtml = `
+          <div style="display:inline-flex; gap:6px; justify-content:flex-end;">
+            <button class="btn btn-xs btn-outline-primary open-storage-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" data-role="${user.role || 'user'}" data-provider="${user.storage_provider || (user.role === 'superadmin' ? 'cloudinary' : 'google_drive')}" data-drive-status="${user.drive_status || 'not_connected'}" data-drive-email="${escapeHtml(user.drive_email || '')}" title="Manage Storage Provider">
+              <i class="fa-solid fa-hard-drive"></i>
+            </button>
+            <button class="btn btn-xs btn-outline-secondary open-plan-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" data-plan="${user.plan || "free"}" title="Change Subscription Plan">
+              <i class="fa-solid fa-award"></i>
+            </button>
+            <button class="btn btn-xs btn-outline-secondary open-limits-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" title="Configure Limit Overrides">
+              <i class="fa-solid fa-sliders"></i>
+            </button>
+            <button class="btn btn-xs btn-outline-warning open-ban-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" title="Ban User">
+              <i class="fa-solid fa-ban"></i>
+            </button>
+            <button class="btn btn-xs btn-outline-danger open-delete-modal-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}" title="Delete User">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        `;
+      }
+
+      let storageBadge = `<span class="badge badge-drive-off" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-brands fa-google-drive"></i> Not connected</span>`;
+      if (user.storage_provider === "cloudinary" || user.role === "superadmin") {
+        storageBadge = `<span class="badge badge-cloudinary" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-solid fa-cloud"></i> Cloudinary</span>`;
+      } else if (user.drive_status === "connected") {
+        storageBadge = `<span class="badge badge-drive" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;" title="${escapeHtml(user.drive_email || '')}"><i class="fa-brands fa-google-drive"></i> Connected</span>`;
+      } else if (user.drive_status === "permission_expired" || user.drive_status === "reconnect_required") {
+        storageBadge = `<span class="badge badge-drive-warn" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-solid fa-triangle-exclamation"></i> Reconnect</span>`;
+      }
+
       tr.innerHTML = `
-                <td style="padding:12px 8px;">
-                    <i class="fa-solid fa-user-shield" style="color:var(--primary); margin-right:8px;"></i>
-                    <strong>${escapeHtml(user.username)}</strong>
-                </td>
-                <td style="padding:12px 8px; color:var(--text-muted);">${created}</td>
-                <td style="padding:12px 8px; text-align:right;">
-                    <button class="btn btn-sm btn-outline-danger delete-admin-user-btn" data-id="${user.id}" data-username="${escapeHtml(user.username)}">
-                        <i class="fa-solid fa-trash-can"></i> Remove
-                    </button>
-                </td>
-            `;
+        <td style="padding:10px 8px; text-align:center;">${checkboxCell}</td>
+        <td style="padding:10px 8px;">
+          <div style="font-weight:600; color:var(--text-main);">${escapeHtml(user.name || user.username)}</div>
+          <div style="font-size:0.75rem; color:var(--text-muted);">@${escapeHtml(user.username)}</div>
+        </td>
+        <td style="padding:10px 8px; color:var(--text-muted); font-size:0.82rem;">${escapeHtml(user.email || '—')}</td>
+        <td style="padding:10px 8px;">${planBadge}</td>
+        <td style="padding:10px 8px;">${statusBadge}</td>
+        <td style="padding:10px 8px; text-align:center;">${formsCount}</td>
+        <td style="padding:10px 8px; text-align:center;">${respCount}</td>
+        <td style="padding:10px 8px;">
+          ${storageBadge}
+          <div style="font-size:0.75rem; color:var(--text-muted);">${storageFormatted}</div>
+        </td>
+        <td style="padding:10px 8px; color:var(--text-muted); font-size:0.82rem;">${created}</td>
+        <td style="padding:10px 8px; text-align:right;">${actionsHtml}</td>
+      `;
       tbody.appendChild(tr);
     });
 
     listEl.innerHTML = "";
     listEl.appendChild(table);
 
-    // Wire delete buttons
-    listEl.querySelectorAll(".delete-admin-user-btn").forEach((btn) => {
-      btn.addEventListener("click", () =>
-        deleteAdminUser(btn.dataset.id, btn.dataset.username),
-      );
+    // Wire table header select all
+    const tableHeaderSelectAll = table.querySelector("#tableHeaderSelectAllUsers");
+    if (tableHeaderSelectAll) {
+      tableHeaderSelectAll.addEventListener("change", (e) => {
+        const checked = e.target.checked;
+        const selectableUsers = filteredUsers.filter((u) => {
+          const isProtected = u.role === "superadmin" || u.username === "admin" || u.username === currentUsername;
+          const isDeleted = u.status === "deleted";
+          return !isProtected && !isDeleted;
+        });
+
+        if (checked) {
+          selectableUsers.forEach((u) => selectedUserIds.add(String(u.id)));
+        } else {
+          selectableUsers.forEach((u) => selectedUserIds.delete(String(u.id)));
+        }
+
+        tbody.querySelectorAll(".user-row-checkbox").forEach((cb) => {
+          const isSelected = selectedUserIds.has(String(cb.dataset.id));
+          cb.checked = isSelected;
+          const tr = cb.closest("tr");
+          if (tr) {
+            if (isSelected) tr.classList.add("selected");
+            else tr.classList.remove("selected");
+          }
+        });
+
+        updateUsersBulkToolbar();
+      });
+    }
+
+    // Wire row checkboxes
+    tbody.querySelectorAll(".user-row-checkbox").forEach((cb) => {
+      cb.addEventListener("change", (e) => {
+        const uId = String(cb.dataset.id);
+        const tr = cb.closest("tr");
+        if (e.target.checked) {
+          selectedUserIds.add(uId);
+          if (tr) tr.classList.add("selected");
+        } else {
+          selectedUserIds.delete(uId);
+          if (tr) tr.classList.remove("selected");
+        }
+        updateUsersBulkToolbar();
+      });
+    });
+
+    // Wire action buttons
+    listEl.querySelectorAll(".open-ban-modal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeModalTarget = { id: btn.dataset.id, username: btn.dataset.username };
+        const nameSpan = document.getElementById("banUsernameTarget");
+        const reasonInput = document.getElementById("banReasonInput");
+        if (nameSpan) nameSpan.textContent = btn.dataset.username;
+        if (reasonInput) reasonInput.value = "";
+        const modal = document.getElementById("banUserModal");
+        if (modal) modal.classList.add("show");
+      });
+    });
+
+    listEl.querySelectorAll(".unban-user-action-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm(`Are you sure you want to unban "${btn.dataset.username}"?\nTheir login access will be restored, but old sessions will remain invalid.`)) return;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+        try {
+          const res = await axios(API_BASE + `/api/admin/users/${btn.dataset.id}/unban`, {
+            method: "POST"
+          });
+          if (res.status >= 200 && res.status < 300) {
+            await loadAdminUsers(usersCurrentPage);
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to unban user.");
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-unlock"></i> Unban';
+          }
+        } catch (err) {
+          alert("Network error: " + err.message);
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-unlock"></i> Unban';
+        }
+      });
+    });
+
+    listEl.querySelectorAll(".open-delete-modal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeModalTarget = { id: btn.dataset.id, username: btn.dataset.username, isBulk: false };
+        const modalTitle = document.getElementById("deleteUserModalTitle");
+        const modalWarning = document.getElementById("deleteUserModalWarning");
+        const reasonInput = document.getElementById("deleteReasonInput");
+        const confirmBtn = document.getElementById("confirmDeleteUserBtn");
+
+        if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Delete User';
+        if (modalWarning) {
+          modalWarning.innerHTML = `Deleting <strong id="deleteUsernameTarget">${escapeHtml(btn.dataset.username)}</strong> will permanently reserve their username & email. The account will be soft-deleted to preserve response audit history.`;
+        }
+        if (confirmBtn) confirmBtn.textContent = "Delete Account";
+        if (reasonInput) reasonInput.value = "";
+        const modal = document.getElementById("deleteUserModal");
+        if (modal) modal.classList.add("show");
+      });
+    });
+
+    updateUsersBulkToolbar();
+
+    listEl.querySelectorAll(".open-plan-modal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeModalTarget = { id: btn.dataset.id, username: btn.dataset.username, plan: btn.dataset.plan };
+        const nameSpan = document.getElementById("planUsernameTarget");
+        const planSelect = document.getElementById("userPlanSelect");
+        if (nameSpan) nameSpan.textContent = btn.dataset.username;
+        if (planSelect) planSelect.value = btn.dataset.plan || "free";
+        const modal = document.getElementById("changePlanModal");
+        if (modal) modal.classList.add("show");
+      });
+    });
+
+    listEl.querySelectorAll(".open-limits-modal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeModalTarget = { id: btn.dataset.id, username: btn.dataset.username };
+        const nameSpan = document.getElementById("limitsUsernameTarget");
+        if (nameSpan) nameSpan.textContent = btn.dataset.username;
+        // Clear limit inputs
+        ["limitMaxForms", "limitMaxPages", "limitMaxFields", "limitMaxRespForm", "limitMaxTotalResp", "limitMaxStorageMB"].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.value = "";
+        });
+        const modal = document.getElementById("customLimitsModal");
+        if (modal) modal.classList.add("show");
+      });
+    });
+
+    listEl.querySelectorAll(".open-storage-modal-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const uId = btn.dataset.id;
+        const username = btn.dataset.username;
+        const role = btn.dataset.role;
+        const provider = btn.dataset.provider;
+        const driveStatus = btn.dataset.driveStatus;
+        const driveEmail = btn.dataset.driveEmail;
+
+        const userIdInput = document.getElementById("adminStorageUserId");
+        const usernameSpan = document.getElementById("adminStorageTargetUsername");
+        const roleSpan = document.getElementById("adminStorageTargetRole");
+        const driveBadge = document.getElementById("adminStorageDriveStatusBadge");
+        const select = document.getElementById("adminStorageProviderSelect");
+        const errEl = document.getElementById("adminStorageError");
+        const succEl = document.getElementById("adminStorageSuccess");
+
+        if (userIdInput) userIdInput.value = uId;
+        if (usernameSpan) usernameSpan.textContent = "@" + username;
+        if (roleSpan) roleSpan.textContent = role;
+        if (driveBadge) {
+          driveBadge.textContent = driveStatus + (driveEmail ? ` (${driveEmail})` : "");
+        }
+        if (errEl) errEl.style.display = "none";
+        if (succEl) succEl.style.display = "none";
+
+        if (select) {
+          select.value = provider || "google_drive";
+          const cloudinaryOpt = select.querySelector('option[value="cloudinary"]');
+          if (cloudinaryOpt) {
+            if (role !== "admin" && role !== "superadmin") {
+              cloudinaryOpt.disabled = true;
+              cloudinaryOpt.text = "Cloudinary (Platform Managed - Admin Only)";
+            } else {
+              cloudinaryOpt.disabled = false;
+              cloudinaryOpt.text = "Cloudinary (Platform Managed Storage - Admin Only)";
+            }
+          }
+        }
+
+        const modal = document.getElementById("adminStorageModal");
+        if (modal) modal.classList.add("show");
+      });
+    });
+  }
+
+  const adminStorageForm = document.getElementById("adminStorageForm");
+  const closeAdminStorageModal = document.getElementById("closeAdminStorageModal");
+  const cancelAdminStorageBtn = document.getElementById("cancelAdminStorageBtn");
+  const adminStorageModal = document.getElementById("adminStorageModal");
+
+  function hideAdminStorageModal() {
+    if (adminStorageModal) adminStorageModal.classList.remove("show");
+  }
+
+  if (closeAdminStorageModal) closeAdminStorageModal.addEventListener("click", hideAdminStorageModal);
+  if (cancelAdminStorageBtn) cancelAdminStorageBtn.addEventListener("click", hideAdminStorageModal);
+  if (adminStorageModal) {
+    adminStorageModal.addEventListener("click", (e) => {
+      if (e.target === adminStorageModal) hideAdminStorageModal();
+    });
+  }
+
+  if (adminStorageForm) {
+    adminStorageForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const uId = document.getElementById("adminStorageUserId").value;
+      const provider = document.getElementById("adminStorageProviderSelect").value;
+      const errEl = document.getElementById("adminStorageError");
+      const succEl = document.getElementById("adminStorageSuccess");
+      const saveBtn = document.getElementById("saveAdminStorageBtn");
+
+      if (errEl) errEl.style.display = "none";
+      if (succEl) succEl.style.display = "none";
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      try {
+        const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+        const res = await axios(`${API_BASE}/api/admin/users/${uId}/storage`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          data: JSON.stringify({ storage_provider: provider }),
+          validateStatus: () => true
+        });
+
+        if (res.status >= 200 && res.status < 300) {
+          if (succEl) {
+            succEl.textContent = "Storage policy updated successfully!";
+            succEl.style.display = "block";
+          }
+          setTimeout(() => {
+            hideAdminStorageModal();
+            loadAdminUsers(usersCurrentPage);
+          }, 1000);
+        } else {
+          if (errEl) {
+            errEl.textContent = res.data?.message || res.data?.error || "Failed to update storage.";
+            errEl.style.display = "block";
+          }
+        }
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message || "Network error.";
+          errEl.style.display = "block";
+        }
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = '<i class="fa-solid fa-save"></i> Save Storage Policy';
+        }
+      }
     });
   }
 
   async function createAdminUser() {
+    const nameInput = document.getElementById("newAdminName");
     const usernameInput = document.getElementById("newAdminUsername");
+    const emailInput = document.getElementById("newAdminEmail");
     const passwordInput = document.getElementById("newAdminPassword");
+    const planSelect = document.getElementById("newAdminPlan");
     const errorEl = document.getElementById("teamCreateError");
     const successEl = document.getElementById("teamCreateSuccess");
     const btn = document.getElementById("createAdminUserBtn");
 
+    const name = (nameInput?.value || "").trim();
     const username = (usernameInput?.value || "").trim().toLowerCase();
+    const email = (emailInput?.value || "").trim().toLowerCase();
     const password = passwordInput?.value || "";
+    const plan = planSelect?.value || "admin";
 
-    // Hide previous messages
     if (errorEl) errorEl.style.display = "none";
     if (successEl) successEl.style.display = "none";
 
-    // Client-side validation
     if (!username || username.length < 3) {
       showTeamError("Username must be at least 3 characters.");
       return;
     }
     if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      showTeamError(
-        "Username can only contain letters, numbers, and underscores.",
-      );
+      showTeamError("Username can only contain letters, numbers, and underscores.");
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showTeamError("Please provide a valid email address.");
       return;
     }
     if (!password || password.length < 8) {
@@ -4156,82 +6597,42 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML =
-        '<i class="fa-solid fa-spinner fa-spin"></i> Creating\u2026';
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Creating\u2026';
     }
 
     try {
       const res = await axios(API_BASE + "/api/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        data: JSON.stringify({ username, password }),
+        data: JSON.stringify({ name: name || username, username, email: email || undefined, password, plan }),
       });
       const data = res.data;
 
-      if ((res.status < 200 || res.status >= 300)) {
-        showTeamError(data.error || "Failed to create user.");
+      if (res.status < 200 || res.status >= 300) {
+        showTeamError(data.message || data.error || "Failed to create user.");
         return;
       }
 
-      // Clear inputs
+      if (nameInput) nameInput.value = "";
       if (usernameInput) usernameInput.value = "";
+      if (emailInput) emailInput.value = "";
       if (passwordInput) passwordInput.value = "";
 
       if (successEl) {
-        successEl.textContent = `\u2713 User "${data.username}" created successfully.`;
+        successEl.textContent = `\u2713 User "${data.username || username}" created successfully.`;
         successEl.style.display = "block";
         setTimeout(() => {
           if (successEl) successEl.style.display = "none";
         }, 4000);
       }
 
-      // Refresh the list
-      await loadAdminUsers();
+      await loadAdminUsers(1);
     } catch (err) {
       showTeamError("Network error. Please try again.");
     } finally {
       if (btn) {
         btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create User';
-      }
-    }
-  }
-
-  async function deleteAdminUser(id, username) {
-    if (
-      !(await CustomDialog.confirm(
-        `Remove admin access for "${username}"?\n\nThey will no longer be able to log in.`,
-      ))
-    )
-      return;
-
-    const btn = document.querySelector(
-      `.delete-admin-user-btn[data-id="${id}"]`,
-    );
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-    }
-
-    try {
-      const res = await axios(API_BASE + `/api/admin/users/${id}`, {
-        method: "DELETE",
-      });
-      if ((res.status < 200 || res.status >= 300)) {
-        const data = res.data;
-        alert(data.error || "Failed to remove user.");
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Remove';
-        }
-        return;
-      }
-      await loadAdminUsers();
-    } catch (err) {
-      alert("Network error. Please try again.");
-      if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Remove';
+        btn.innerHTML = '<i class="fa-solid fa-check"></i> Create User';
       }
     }
   }
@@ -4244,3 +6645,4 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 });
+

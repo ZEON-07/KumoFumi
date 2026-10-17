@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 
 /**
- * Local Development Server
- * Simulates Cloudflare Worker locally for testing
+ * @deprecated
+ * DEPRECATED: This in-memory mock server is retained for legacy reference only.
+ * DO NOT USE FOR LOCAL DEVELOPMENT.
+ * Official local development uses Cloudflare Wrangler with the actual Worker runtime:
+ * Run `npm run dev` from the project root (or `npm run dev` in `api/`).
  */
 
-import { readFileSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
 import { createServer } from 'http';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -21,7 +24,7 @@ const db = {
 };
 
 const sessions = new Map();
-const ADMIN_PASSWORD = 'admin123'; // Change this
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || ''; // Set via environment variable if running legacy server
 
 const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
@@ -99,21 +102,75 @@ const server = createServer(async (req, res) => {
                 return;
             }
             const formData = JSON.parse(body);
+            const title = formData.title || formData.name || 'Untitled Form';
+            let slug = formData.slug;
+            if (!slug) {
+                slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'form';
+            }
+            const desc = formData.description || formData.design?.formDescription || '';
             const form = {
                 id: formData.id || crypto.randomUUID(),
-                slug: formData.slug,
-                name: formData.name,
-                config: formData.config || [],
-                design: formData.design || {},
+                slug: slug,
+                name: title,
+                title: title,
+                description: desc,
+                config: formData.fields || formData.config || [],
+                design: {
+                    ...(formData.design || {}),
+                    formTitle: title,
+                    formDescription: desc
+                },
                 scriptUrl: formData.scriptUrl || '',
                 spreadsheetUrl: formData.spreadsheetUrl || '',
-                sheetTab: formData.sheetTab || formData.name,
+                sheetTab: formData.sheetTab || title,
                 status: formData.status || 'open',
                 date: new Date().toLocaleDateString()
             };
             db.forms.set(form.slug, form);
             console.log(`✅ Form saved: ${form.slug}`);
-            return sendJSON(res, { status: 'success', slug: form.slug });
+            return sendJSON(res, { status: 'success', id: form.id, slug: form.slug });
+        }
+
+        // UPDATE FORM (PROTECTED)
+        if (url.pathname.match(/^\/api\/forms\/[^\/]+$/) && req.method === 'PUT') {
+            if (!isAuthenticated(req)) {
+                res.writeHead(401, corsHeaders);
+                res.end('Unauthorized');
+                return;
+            }
+            const targetId = url.pathname.split('/')[3];
+            let existingSlug = null;
+            let existingForm = null;
+            for (const [s, f] of db.forms.entries()) {
+                if (f.id === targetId || f.slug === targetId) {
+                    existingSlug = s;
+                    existingForm = f;
+                    break;
+                }
+            }
+            const formData = JSON.parse(body);
+            const title = formData.title || formData.name || existingForm?.name || 'Untitled Form';
+            const desc = (formData.description !== undefined) ? formData.description : (formData.design?.formDescription || existingForm?.description || '');
+            const updatedForm = {
+                ...(existingForm || {}),
+                id: targetId,
+                slug: existingSlug || targetId,
+                name: title,
+                title: title,
+                description: desc,
+                config: formData.fields || formData.config || existingForm?.config || [],
+                design: {
+                    ...(existingForm?.design || {}),
+                    ...(formData.design || {}),
+                    formTitle: title,
+                    formDescription: desc
+                },
+                status: formData.status || existingForm?.status || 'open',
+                date: new Date().toLocaleDateString()
+            };
+            db.forms.set(updatedForm.slug, updatedForm);
+            console.log(`✅ Form updated: ${updatedForm.slug}`);
+            return sendJSON(res, { success: true, id: updatedForm.id, slug: updatedForm.slug });
         }
 
         // DELETE FORM (PROTECTED)
@@ -189,11 +246,11 @@ const server = createServer(async (req, res) => {
                 }
 
                 let filePath = join(__dirname, '..', 'public', pathname);
-                if (pathname === '/') filePath = join(__dirname, '..', 'public', 'admin.html');
+                if (pathname === '/') filePath = join(__dirname, '..', 'builder.html');
 
-                if (!fs.existsSync(filePath) && pathname.endsWith('.html')) {
+                if (!fs.existsSync(filePath) && (pathname.endsWith('.html') || pathname === '/')) {
                     // Try root folder if not in public/
-                    filePath = join(__dirname, '..', pathname);
+                    filePath = join(__dirname, '..', pathname === '/' ? 'builder.html' : pathname);
                 }
 
                 const content = readFileSync(filePath);
@@ -230,7 +287,7 @@ server.listen(PORT, () => {
     console.log(`
 🚀 Local Development Server Running
 
-📍 Admin Panel: https://forms.ceal.in/admin.html
+📍 Builder: https://forms.ceal.in/builder.html
 📍 API Endpoint: https://forms.ceal.in/api/
 
 🔑 Admin Password: ${ADMIN_PASSWORD}

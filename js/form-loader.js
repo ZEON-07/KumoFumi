@@ -1,6 +1,20 @@
 /* js/form-loader.js - Loads form context BEFORE form-logic.js */
 import { API_BASE } from "./api.js";
 
+function parseFormattedText(text) {
+    if (!text) return "";
+    if (typeof text !== "string") return String(text);
+    let clean = text
+        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
+        .replace(/on\w+\s*=\s*(['"]).*?\1/gi, "")
+        .replace(/javascript:/gi, "");
+    clean = clean.replace(/\*\*(.*?)\*\*/g, "<b>$1</b>");
+    clean = clean.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<i>$2</i>");
+    clean = clean.replace(/__(.*?)__/g, "<u>$1</u>");
+    clean = clean.replace(/\n/g, "<br>");
+    return clean;
+}
+
 // Make this async to handle fetching
 (async function () {
     const urlParams = new URLSearchParams(window.location.search);
@@ -110,14 +124,26 @@ function updateDesign() {
 
     // 3. Set Form Description (subtitle)
     const descEl = document.getElementById("dynamicFormDescription");
-    if (descEl && design.formDescription) {
-        descEl.textContent = design.formDescription;
+    const formDesc = design.formDescription || window.formContext?.description || window.formContext?.design?.formDescription || "";
+    if (descEl && formDesc && formDesc.trim()) {
+        descEl.innerHTML = parseFormattedText(formDesc);
         descEl.style.display = "block";
+    } else if (descEl) {
+        descEl.innerHTML = "";
+        descEl.style.display = "none";
     }
 
     // 4. Apply Banner
-    if (design.banner) {
+    const headerCard = document.getElementById("formHeaderCard");
+    const bannerEl = headerCard?.querySelector(".header-banner");
+    if (design.banner && design.banner.trim() !== "") {
         document.documentElement.style.setProperty("--header-image-url", `url('${design.banner}')`);
+        if (bannerEl) bannerEl.style.backgroundImage = `url("${design.banner}")`;
+        if (headerCard) headerCard.classList.add("has-banner");
+    } else {
+        document.documentElement.style.setProperty("--header-image-url", "none");
+        if (bannerEl) bannerEl.style.backgroundImage = "none";
+        if (headerCard) headerCard.classList.remove("has-banner");
     }
 
     // 5. Logo visibility and src
@@ -140,10 +166,17 @@ function updateDesign() {
         textWrapper.style.marginLeft = hasLogo ? "80px" : "0";
     }
 
-    // 6. Theme Color
+    // 6. Theme Color & Dynamic RGB computation
     if (design.themeColor) {
         document.documentElement.style.setProperty('--theme-primary', design.themeColor);
         document.documentElement.style.setProperty('--theme-primary-hover', design.themeColor);
+
+        const rgb = hexToRgb(design.themeColor);
+        if (rgb) {
+            document.documentElement.style.setProperty('--theme-primary-rgb', `${rgb.r}, ${rgb.g}, ${rgb.b}`);
+            document.documentElement.style.setProperty('--theme-primary-light', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)`);
+            document.documentElement.style.setProperty('--theme-primary-glow', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.25)`);
+        }
 
         // Apply custom cursor if colors match (using timeout to ensure body exists)
         setTimeout(() => {
@@ -152,4 +185,24 @@ function updateDesign() {
             document.body.style.cursor = url;
         }, 0);
     }
+}
+
+function hexToRgb(hex) {
+    if (!hex) return null;
+    const rgbMatch = hex.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
+    if (rgbMatch) {
+        return { r: parseInt(rgbMatch[1]), g: parseInt(rgbMatch[2]), b: parseInt(rgbMatch[3]) };
+    }
+    let c = hex.replace('#', '').trim();
+    if (c.length === 3) {
+        c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];
+    }
+    if (c.length !== 6) return null;
+    const num = parseInt(c, 16);
+    if (isNaN(num)) return null;
+    return {
+        r: (num >> 16) & 255,
+        g: (num >> 8) & 255,
+        b: num & 255
+    };
 }

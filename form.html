@@ -3,6 +3,7 @@
 
 <head>
     <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="img/favicon.svg">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>KumoFumi | Forms</title>
 
@@ -56,13 +57,16 @@
                 <!-- Sections will be rendered here dynamically -->
             </div>
 
-            <div id="formProgressContainer" style="display:none; text-align:right; font-size:0.85rem; color:var(--theme-text-secondary); margin-bottom:10px; font-weight:500;">
-                Page <span id="currentPageIndicator">1</span> of <span id="totalPagesIndicator">1</span>
+            <div id="formProgressContainer" class="form-progress-bar" style="display:none;">
+                <div class="progress-track">
+                    <div class="progress-fill" id="progressFill"></div>
+                </div>
+                <div class="progress-label">Section <span id="currentPageIndicator">1</span> of <span id="totalPagesIndicator">1</span></div>
             </div>
 
             <div class="form-actions" id="formActionsContainer">
                 <div style="display:flex; gap:10px;">
-                    <button type="button" id="backBtn" class="submit-btn" style="display:none; background:var(--theme-border); color:var(--theme-text-main);"><span class="btn-text">Back</span></button>
+                    <button type="button" id="backBtn" class="back-btn" style="display:none;"><span class="btn-text">Back</span></button>
                     <button type="button" id="nextBtn" class="submit-btn" style="display:none;"><span class="btn-text">Next</span></button>
                     <button type="submit" id="submitBtn" class="submit-btn"><span class="btn-text">Submit</span></button>
                 </div>
@@ -108,9 +112,11 @@
             </p>
         </div>
 
-    </div>
-    <div class="form-footer">
-        <p id="copyrightText">© <span id="currentYear"></span> KumoFumi by Zeon. All rights reserved.</p>
+        <!-- Form Footer / Copyright Text Centered Below Form End -->
+        <div class="form-footer">
+            <p id="copyrightText">© <span id="currentYear"></span> KumoFumi by Zeon. All rights reserved.</p>
+        </div>
+
     </div>
 
     <!-- Set current year dynamically -->
