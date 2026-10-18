@@ -147,15 +147,15 @@ npx --prefix api wrangler secret put CLOUDINARY_API_KEY --env production
 npx --prefix api wrangler secret put CLOUDINARY_API_SECRET --env production
 ```
 
-### **D1 Database Migration**
+### **D1 Database Schema**
 
-Run the migration script to add storage columns and tables:
+Initialize or update the database schema:
 ```bash
-# Local D1 migration:
-npx --prefix api wrangler d1 execute custom-forms-db --local --file=./migrations/0002_role_based_storage.sql --persist-to=.wrangler/state
+# Local D1 database:
+npx --prefix api wrangler d1 execute custom-forms-db --local --file=./schema.sql --persist-to=.wrangler/state
 
-# Production D1 migration:
-npx --prefix api wrangler d1 execute custom-forms-db --remote --env production --file=./migrations/0002_role_based_storage.sql
+# Production D1 database:
+npx --prefix api wrangler d1 execute custom-forms-db --remote --env production --file=./schema.sql
 ```
 
 ### **Legacy Cloudinary Migration Guide**
