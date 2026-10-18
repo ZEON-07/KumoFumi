@@ -421,11 +421,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const token = localStorage.getItem("adminToken");
     const urlString = config.url || "";
     const isOurApi =
+      !API_BASE ||
       urlString.startsWith(API_BASE) ||
       urlString.startsWith("/") ||
       urlString.startsWith("./") ||
       urlString.includes("localhost") ||
-      urlString.includes("127.0.0.1");
+      urlString.includes("127.0.0.1") ||
+      urlString.includes("custom-forms-api") ||
+      urlString.includes("workers.dev") ||
+      urlString.includes("forms.ceal.in");
 
     if (token && isOurApi && !urlString.includes("cloudinary.com")) {
       config.headers = config.headers || {};
@@ -3171,16 +3175,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
         if ((response.status < 200 || response.status >= 300)) {
           let errorMessage = "Failed to save form";
-          try {
-            const contentType = response.headers.get("content-type");
-            if (contentType && contentType.includes("application/json")) {
-              const errorData = response.data;
-              errorMessage = errorData.error || errorMessage;
-            } else {
-              errorMessage = (await response.text()) || errorMessage;
+          if (response.data) {
+            if (typeof response.data === "object") {
+              errorMessage = response.data.error || response.data.message || errorMessage;
+            } else if (typeof response.data === "string") {
+              errorMessage = response.data;
             }
-          } catch (e) {
-            console.error("Error parsing response:", e);
           }
           throw new Error(errorMessage);
         }

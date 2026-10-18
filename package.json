@@ -10,16 +10,20 @@
     "dev:remote": "concurrently -k -n WEB,API -c cyan,yellow \"npm run dev:web\" \"npm run dev:api:remote\"",
     "dev:api:remote": "npm --prefix api run dev:remote",
     "build": "node build.js",
-    "deploy:api": "npm --prefix api run deploy",
-    "deploy": "npm run deploy:api"
+    "deploy:api": "npm run build && npm --prefix api run deploy",
+    "deploy:frontend": "npm run build && wrangler deploy",
+    "deploy": "npm run build && npm --prefix api run deploy",
+    "preview": "npm run build && wrangler dev"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.64.0",
     "concurrently": "^10.0.5",
     "csso": "^5.0.5",
     "fs-extra": "^11.1.1",
     "glob": "^10.3.10",
     "html-minifier-terser": "^7.2.0",
     "javascript-obfuscator": "^4.1.1",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "wrangler": "^4.151.1"
   }
 }

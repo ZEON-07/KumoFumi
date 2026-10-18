@@ -82,7 +82,7 @@ async function build() {
         await fs.writeFile(targetPath, minifiedHtml);
     }
 
-    // 5. Copy Static Images and Favicon
+    // 5. Copy Static Images, Favicon, CNAME, and SVGs
     if (await fs.pathExists('img')) {
         await fs.copy('img', path.join(distDir, 'img'));
         console.log('🖼️ Copied img/ directory.');
@@ -90,6 +90,15 @@ async function build() {
     if (await fs.pathExists('favicon.ico')) {
         await fs.copy('favicon.ico', path.join(distDir, 'favicon.ico'));
         console.log('📌 Copied favicon.ico.');
+    }
+    if (await fs.pathExists('CNAME')) {
+        await fs.copy('CNAME', path.join(distDir, 'CNAME'));
+        console.log('🌐 Copied CNAME.');
+    }
+    const svgFiles = await glob('*.svg');
+    for (const svgFile of svgFiles) {
+        await fs.copy(svgFile, path.join(distDir, svgFile));
+        console.log(`✨ Copied root SVG: ${svgFile}`);
     }
 
     console.log('✅ Build Complete! Production assets are in dist/');

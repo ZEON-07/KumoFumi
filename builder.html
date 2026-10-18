@@ -22,10 +22,10 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flatpickr/dist/themes/dark.css" id="flatpickrDarkTheme" disabled>
     <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
     <link rel="stylesheet" href="css/dialogs.css">
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
     <script src="js/dialogs.js"></script>
     <script type="module" src="js/admin.js"></script>
     <script src="js/dark-mode.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
 
     <style id="adminAuthGuardStyle">
         html:not(.authenticated-admin) body {
@@ -36,15 +36,17 @@
     <script>
         async function verifyAdminAccess() {
             try {
+                const _origin = window.location.origin;
                 const _hostname = window.location.hostname;
                 const _protocol = window.location.protocol;
                 const _port = window.location.port;
                 // Use local wrangler API for any local dev environment
                 const isLocal = _protocol === "file:" || _hostname === "localhost" || _hostname === "127.0.0.1";
                 const isWranglerSelf = isLocal && _port === "8787";
-                const apiBase = isLocal
-                    ? (isWranglerSelf ? "" : "http://127.0.0.1:8787")
-                    : "https://custom-forms-api.mr-adhi125.workers.dev";
+                const isApiWorkerHost = _origin === "https://custom-forms-api.mr-adhi125.workers.dev" || _hostname === "custom-forms-api.mr-adhi125.workers.dev";
+                const apiBase = typeof window.API_BASE !== "undefined"
+                    ? window.API_BASE
+                    : (isLocal ? (isWranglerSelf ? "" : "http://127.0.0.1:8787") : (isApiWorkerHost ? "" : "https://custom-forms-api.mr-adhi125.workers.dev"));
                 const token = localStorage.getItem("adminToken");
 
                 // No token at all — go to login immediately

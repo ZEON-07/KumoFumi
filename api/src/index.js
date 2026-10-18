@@ -177,7 +177,7 @@ function addSecurityHeaders(headers) {
 	headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
 	headers.set(
 		'Content-Security-Policy',
-		"default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self' https:;",
+		"default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.sheetjs.com https://static.cloudflareinsights.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; img-src 'self' data: https: blob:; connect-src 'self' https: http://127.0.0.1:8787 http://localhost:8787;",
 	);
 }
 
@@ -193,8 +193,8 @@ function getCookie(request, name) {
 }
 
 function buildAuthCookie(token, isProduction) {
-	const secure = isProduction ? '; Secure' : '';
-	return `token=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure}`;
+	const secure = isProduction ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax';
+	return `token=${token}; Path=/; HttpOnly; Max-Age=2592000${secure}`;
 }
 
 export default {
@@ -215,20 +215,31 @@ export default {
 		const isProduction = env.ENVIRONMENT === 'production';
 		const configuredOrigins = (env.ALLOWED_ORIGIN || '')
 			.split(',')
-			.map((o) => o.trim())
+			.map((o) => o.trim().replace(/\/+$/, ''))
 			.filter(Boolean);
 
-		const isLocalDevOrigin = !isProduction && origin && (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin) || origin === 'null');
+		const cleanOrigin = origin ? origin.trim().replace(/\/+$/, '') : null;
+		const cleanRequestOrigin = url.origin ? url.origin.trim().replace(/\/+$/, '') : null;
+
+		const isLocalDevOrigin = !isProduction && cleanOrigin && (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(cleanOrigin) || cleanOrigin === 'null');
+
+		const isKnownProductionOrigin = isProduction && Boolean(
+			cleanOrigin === 'https://forms.ceal.in' ||
+			cleanOrigin === 'https://custom-forms-api.mr-adhi125.workers.dev' ||
+			cleanOrigin === 'https://zeon-forms-frontend.mr-adhi125.workers.dev' ||
+			(cleanOrigin && cleanOrigin.endsWith('.workers.dev') && cleanOrigin.includes('forms'))
+		);
 
 		const isOriginAllowed =
-			!origin ||
-			configuredOrigins.includes(origin) ||
+			!cleanOrigin ||
+			cleanOrigin === cleanRequestOrigin ||
+			configuredOrigins.includes(cleanOrigin) ||
 			Boolean(isLocalDevOrigin) ||
-			(isProduction && configuredOrigins.length === 0 && origin === 'https://forms.ceal.in');
+			isKnownProductionOrigin;
 
 		const corsHeaders = {
 			'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-			'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Fingerprint, X-Browser-Identifier, X-Requested-With, Accept',
+			'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Fingerprint, X-Browser-Identifier, Idempotency-Key, X-Idempotency-Key, X-Requested-With, Accept',
 			'Access-Control-Max-Age': '86400',
 			'Vary': 'Origin',
 		};
@@ -2283,7 +2294,7 @@ function escapeHtml(str) {
 
 async function handleGoogleOAuthStart(user, url, env, secureRes) {
 	try {
-		const redirectUri = url.searchParams.get('redirect_uri') || env.GOOGLE_REDIRECT_URI;
+		const redirectUri = url.searchParams.get('redirect_uri') || env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
 		const authUrl = await getGoogleAuthUrl(user.id, env, redirectUri);
 		return secureRes(JSON.stringify({ success: true, url: authUrl }), {
 			headers: { 'Content-Type': 'application/json' },
@@ -2755,7 +2766,14 @@ async function serveAsset(assetId, request, env, secureRes) {
 			headers.set('Content-Type', asset.mime_type || 'application/octet-stream');
 			headers.set('Content-Disposition', disposition);
 			headers.set('X-Content-Type-Options', 'nosniff');
-			headers.set('Cache-Control', isSafeInline ? 'public, max-age=3600' : 'private, max-age=300');
+			const origin = request.headers.get('Origin');
+			if (origin) {
+				headers.set('Access-Control-Allow-Origin', origin);
+				headers.set('Access-Control-Allow-Credentials', 'true');
+			} else {
+				headers.set('Access-Control-Allow-Origin', '*');
+			}
+			headers.set('Vary', 'Origin');
 
 			return new Response(driveFile.stream, { status: 200, headers });
 		} catch (err) {

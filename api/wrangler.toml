@@ -7,7 +7,7 @@ compatibility_date = "2026-01-26"
 # =========================
 
 [vars]
-ALLOWED_ORIGIN = "http://localhost:3000,http://127.0.0.1:3000"
+ALLOWED_ORIGIN = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8787,http://127.0.0.1:8787"
 APP_ORIGIN = "http://127.0.0.1:8787"
 ENVIRONMENT = "development"
 R2_STORAGE_ENABLED = "false"
@@ -27,9 +27,9 @@ binding = "LIMITER"
 id = "77e2b6347dbb43fdb50b6d7b8d1adb56"
 
 # Local Wrangler creates a local simulated R2 bucket.
-[[r2_buckets]]
-binding = "FORM_UPLOADS"
-bucket_name = "custom-forms-images"
+# [[r2_buckets]]
+# binding = "FORM_UPLOADS"
+# bucket_name = "custom-forms-images"
 
 [assets]
 directory = "../dist"
@@ -44,7 +44,7 @@ binding = "ASSETS"
 name = "custom-forms-api"
 
 [env.production.vars]
-ALLOWED_ORIGIN = "https://forms.ceal.in"
+ALLOWED_ORIGIN = "https://forms.ceal.in,https://zeon-forms-frontend.mr-adhi125.workers.dev,https://custom-forms-api.mr-adhi125.workers.dev"
 APP_ORIGIN = "https://forms.ceal.in"
 ENVIRONMENT = "production"
 
@@ -58,11 +58,12 @@ database_id = "b8f2c19e-30d8-4b8b-8b25-68632d9700aa"
 
 [[env.production.kv_namespaces]]
 binding = "LIMITER"
-id = "77e2b6347dbf43fdb50b6d7b8d1adb56"
+id = "77e2b6347dbb43fdb50b6d7b8d1adb56"
 
-[[env.production.r2_buckets]]
-binding = "FORM_UPLOADS"
-bucket_name = "custom-forms-images"
+# R2 bucket disabled until R2 is enabled on the Cloudflare account
+# [[env.production.r2_buckets]]
+# binding = "FORM_UPLOADS"
+# bucket_name = "custom-forms-images"
 
 [env.production.assets]
 directory = "../dist"
