@@ -1,6 +1,5 @@
 const fs = require('fs-extra');
 const path = require('path');
-const JavaScriptObfuscator = require('javascript-obfuscator');
 const { minify } = require('html-minifier-terser');
 const csso = require('csso');
 const { glob } = require('glob');
@@ -14,31 +13,13 @@ async function build() {
     await fs.emptyDir(distDir);
     console.log('🧹 Cleaned dist/ directory.');
 
-    // 2. Process JS Files (Obfuscation)
+    // 2. Process JS Files (copy clean ES modules for open-source readability & debuggability)
     const jsFiles = await glob('js/**/*.js');
     for (const file of jsFiles) {
-        const content = await fs.readFile(file, 'utf8');
-        console.log(`🔒 Obfuscating: ${file}`);
-
-        const obfuscationResult = JavaScriptObfuscator.obfuscate(content, {
-            compact: true,
-            controlFlowFlattening: false,
-            numbersToExpressions: false,
-            simplify: true,
-            stringArray: true,
-            stringArrayEncoding: ['base64'],
-            stringArrayThreshold: 0.5,
-            splitStrings: false,
-            unicodeEscapeSequence: false,
-            renameGlobals: false,
-            selfDefending: false,
-            debugProtection: false,
-            debugProtectionInterval: 0
-        });
-
+        console.log(`📦 Copying JS: ${file}`);
         const targetPath = path.join(distDir, file);
         await fs.ensureDir(path.dirname(targetPath));
-        await fs.writeFile(targetPath, obfuscationResult.getObfuscatedCode());
+        await fs.copy(file, targetPath);
     }
 
     // 3. Process CSS Files (Minification)
@@ -58,17 +39,6 @@ async function build() {
     for (const file of htmlFiles) {
         let content = await fs.readFile(file, 'utf8');
         console.log(`🌐 Minifying HTML: ${file}`);
-
-        // Inject cosmetic protection script before minifying
-        const protectionScript = `
-        <script>
-            // Cosmetic Protection
-            document.addEventListener('contextmenu', event => event.preventDefault());
-            console.log('%c STOP! ', 'color: red; font-size: 40px; font-weight: bold; text-shadow: 2px 2px black;');
-            console.log('%cThis is a browser feature intended for developers. If someone told you to copy-paste something here to enable a feature, it is a scam.', 'font-size: 16px;');
-        </script>
-        `;
-        content = content.replace('</body>', `${protectionScript}</body>`);
 
         const minifiedHtml = await minify(content, {
             removeAttributeQuotes: false,

@@ -21,7 +21,10 @@ const DRIVE_SCOPES = [
  * Generate Google OAuth 2.0 consent URL.
  */
 export async function getGoogleAuthUrl(userId, env, redirectUri) {
-    const secret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY || 'oauth_secret';
+    const secret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY;
+    if (!secret) {
+        throw new Error('Google OAuth is not configured: Missing JWT_SECRET or DRIVE_ENCRYPTION_KEY');
+    }
     const state = await createOAuthState(userId, secret);
     const clientId = env.GOOGLE_CLIENT_ID;
     const rUri = redirectUri || env.GOOGLE_REDIRECT_URI;
@@ -47,7 +50,10 @@ export async function getGoogleAuthUrl(userId, env, redirectUri) {
  * Exchange OAuth authorization code for tokens and Google email.
  */
 export async function exchangeOAuthCode(code, state, env, redirectUri) {
-    const secret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY || 'oauth_secret';
+    const secret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY;
+    if (!secret) {
+        throw new Error('Google OAuth is not configured: Missing JWT_SECRET or DRIVE_ENCRYPTION_KEY');
+    }
     const verified = await verifyOAuthState(state, secret);
     if (!verified || !verified.userId) {
         throw new Error('Invalid or expired OAuth state');
@@ -248,36 +254,67 @@ export async function findOrCreateDriveFolder(accessToken, folderName, parentId 
     return newFolder.id;
 }
 
+function sanitizeFolderName(name, fallback = 'Untitled Form') {
+    const cleaned = String(name || '')
+        .replace(/[/\\:*?"<>|]/g, '-')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+    return cleaned || fallback;
+}
+
 /**
  * Initialize application folder structure for a user in their Google Drive:
- * Zeon Forms/
- *   account-id/
- *     forms/
+ * KumoFumi Forms/
  */
-export async function initUserDriveFolders(accessToken, userId) {
-    const rootId = await findOrCreateDriveFolder(accessToken, 'Zeon Forms');
-    const userFolderId = await findOrCreateDriveFolder(accessToken, userId, rootId);
-    const formsFolderId = await findOrCreateDriveFolder(accessToken, 'forms', userFolderId);
-    return { rootId, userFolderId, formsFolderId };
+export async function initUserDriveFolders(accessToken) {
+    const rootId = await findOrCreateDriveFolder(accessToken, 'KumoFumi Forms');
+    return { rootId, userFolderId: rootId, formsFolderId: rootId };
+}
+
+const FOLDER_CACHE_TTL = 60 * 60 * 24; // 24 hours
+
+async function cachedFolder(kv, key, createFn) {
+    if (kv) {
+        const hit = await kv.get(key);
+        if (hit) return hit;
+    }
+    const id = await createFn();
+    if (kv && id) {
+        await kv.put(key, id, { expirationTtl: FOLDER_CACHE_TTL });
+    }
+    return id;
 }
 
 /**
  * Ensure form-specific folder structure:
- * forms / formId /
- *   assets/
- *   responses/
- *     attachments/
+ * KumoFumi Forms/
+ *   <Form Name>/
+ *     assets/       (form logos, banners, field images)
+ *     responses/    (response images, attachments & backups)
+ *
+ * Uses KV caching + parallel subfolder creation to avoid 4 sequential API calls per request.
  */
-export async function ensureFormDriveFolders(accessToken, user, formId) {
-    const rootId = user.drive_root_folder_id || (await findOrCreateDriveFolder(accessToken, 'Zeon Forms'));
-    const userFolderId = await findOrCreateDriveFolder(accessToken, user.id, rootId);
-    const formsFolderId = await findOrCreateDriveFolder(accessToken, 'forms', userFolderId);
-    const formFolderId = await findOrCreateDriveFolder(accessToken, formId, formsFolderId);
-    const assetsFolderId = await findOrCreateDriveFolder(accessToken, 'assets', formFolderId);
-    const responsesFolderId = await findOrCreateDriveFolder(accessToken, 'responses', formFolderId);
-    const attachmentsFolderId = await findOrCreateDriveFolder(accessToken, 'attachments', responsesFolderId);
+export async function ensureFormDriveFolders(accessToken, user, formId, formName = null, env = null) {
+    const kv = env?.LIMITER || null;
+    const uid = user?.id || 'anon';
+    const rootId = await cachedFolder(kv, `drive_folder:${uid}:root`, () =>
+        findOrCreateDriveFolder(accessToken, 'KumoFumi Forms')
+    );
+    const folderLabel = sanitizeFolderName(formName || formId, formId || 'General');
+    const formFolderId = await cachedFolder(kv, `drive_folder:${uid}:${formId}:form`, () =>
+        findOrCreateDriveFolder(accessToken, folderLabel, rootId)
+    );
+    const [assetsFolderId, responsesFolderId] = await Promise.all([
+        cachedFolder(kv, `drive_folder:${uid}:${formId}:assets`, () =>
+            findOrCreateDriveFolder(accessToken, 'assets', formFolderId)
+        ),
+        cachedFolder(kv, `drive_folder:${uid}:${formId}:responses`, () =>
+            findOrCreateDriveFolder(accessToken, 'responses', formFolderId)
+        ),
+    ]);
 
-    return { formFolderId, assetsFolderId, responsesFolderId, attachmentsFolderId };
+    return { formFolderId, assetsFolderId, responsesFolderId, attachmentsFolderId: responsesFolderId };
 }
 
 /**
@@ -389,8 +426,8 @@ export async function deleteFileFromDrive(accessToken, fileId) {
  * Store a sanitized form definition document into user's Google Drive.
  * Keeps sensitive platform metadata in D1; writes only permitted fields to Drive.
  */
-export async function saveFormDefinitionToDrive(accessToken, user, formId, formObj) {
-    const { formFolderId } = await ensureFormDriveFolders(accessToken, user, formId);
+export async function saveFormDefinitionToDrive(accessToken, user, formId, formObj, env = null) {
+    const { formFolderId } = await ensureFormDriveFolders(accessToken, user, formId, formObj.title || formObj.name || null, env);
 
     // Permitted fields allowlist
     const sanitized = {
@@ -413,8 +450,8 @@ export async function saveFormDefinitionToDrive(accessToken, user, formId, formO
 /**
  * Store a sanitized response payload document into form owner's Google Drive.
  */
-export async function saveResponsePayloadToDrive(accessToken, user, formId, responseId, responseData, attachments = []) {
-    const { responsesFolderId } = await ensureFormDriveFolders(accessToken, user, formId);
+export async function saveResponsePayloadToDrive(accessToken, user, formId, responseId, responseData, attachments = [], formName = null, env = null) {
+    const { responsesFolderId } = await ensureFormDriveFolders(accessToken, user, formId, formName, env);
 
     // Permitted fields allowlist
     const sanitized = {

@@ -345,6 +345,9 @@
                     <li class="nav-item active" data-tab="library">
                         <i class="fa-solid fa-folder-open"></i> My Forms
                     </li>
+                    <li class="nav-item" data-tab="account">
+                        <i class="fa-solid fa-user-gear"></i> Account
+                    </li>
                     <li class="nav-item hidden" data-tab="builder">
                         <i class="fa-solid fa-pen-to-square"></i> Form Builder
                     </li>
@@ -357,9 +360,6 @@
                 </ul>
                 
                 <div style="padding: 0 15px; margin-top: 15px; display: flex; flex-direction: column; gap: 8px;">
-                    <button id="changePasswordBtn" style="width: 100%; padding: 8px; border-radius: 6px; background: rgba(37,99,235,0.1); color: var(--primary); border: 1px solid rgba(37,99,235,0.2); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: all 0.2s; font-size: 0.85rem; font-weight: 500;">
-                        <i class="fa-solid fa-key"></i> Change Password
-                    </button>
                     <button id="logoutBtn" style="width: 100%; padding: 8px; border-radius: 6px; background: rgba(220,38,38,0.1); color: var(--danger); border: 1px solid rgba(220,38,38,0.2); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; transition: all 0.2s; font-size: 0.85rem; font-weight: 500;">
                         <i class="fa-solid fa-arrow-right-from-bracket"></i> Logout
                     </button>
@@ -430,7 +430,7 @@
                                 </div>
                             </div>
                             <!-- Storage Usage -->
-                            <div style="background:var(--bg-secondary, #f9fafb); padding:12px 14px; border-radius:8px; border:1px solid var(--border);">
+                            <div id="quotaStorageCard" style="background:var(--bg-secondary, #f9fafb); padding:12px 14px; border-radius:8px; border:1px solid var(--border);">
                                 <div style="display:flex; justify-content:space-between; font-size:0.85rem; margin-bottom:8px;">
                                     <span style="color:var(--text-muted);"><i class="fa-solid fa-hard-drive"></i> Storage</span>
                                     <strong id="quotaStorageText">0 MB / 100 MB</strong>
@@ -442,36 +442,13 @@
                         </div>
                     </div>
 
-                    <!-- Storage Provider & Onboarding Card -->
-                    <div id="userStorageCard" class="storage-onboarding-card">
-                        <div class="storage-card-header">
-                            <h4 class="storage-card-title" id="storageCardTitle">
-                                <i class="fa-brands fa-google-drive" id="storageCardIcon" style="color:#059669;"></i>
-                                <span id="storageCardHeading">Asset & File Storage</span>
-                            </h4>
-                            <span id="storageStatusBadge" class="storage-badge badge-drive-off">
-                                <i class="fa-solid fa-spinner fa-spin"></i> Checking...
-                            </span>
-                        </div>
-                        <div class="storage-card-body" id="storageCardBody">
-                            Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.
-                        </div>
-                        <div class="storage-card-actions" id="storageCardActions">
-                            <button type="button" id="connectGoogleDriveBtn" class="btn btn-primary btn-sm" style="display:inline-flex; align-items:center; gap:8px;">
-                                <i class="fa-brands fa-google"></i> Connect Google Drive
-                            </button>
-                            <button type="button" id="reconnectGoogleDriveBtn" class="btn btn-warning btn-sm" style="display:none; align-items:center; gap:8px;">
-                                <i class="fa-solid fa-rotate"></i> Reconnect Google Drive
-                            </button>
-                            <button type="button" id="disconnectGoogleDriveBtn" class="btn btn-outline-danger btn-sm" style="display:none; align-items:center; gap:8px;">
-                                <i class="fa-solid fa-unlink"></i> Disconnect Drive
-                            </button>
-                        </div>
-                    </div>
-
                     <div class="library-header">
                         <div class="library-header-left">
                             <h3 style="margin:0;"><i class="fa-solid fa-folder-open"></i> My Forms</h3>
+                            <select id="libraryOwnerFilter" class="modal-input superadmin-only" style="display:none; height:34px; width:auto; margin:0; padding:0 10px; font-size:0.84rem; border-radius:6px; background:var(--input-bg); color:var(--text-main); border:1px solid var(--border);" title="Filter forms by creator">
+                                <option value="__self__">My Forms (Super Admin)</option>
+                                <option value="__all__">All Users</option>
+                            </select>
                             <div id="libraryBulkToolbar" class="bulk-toolbar" style="display:none;">
                                 <label class="bulk-select-all-label" title="Select or deselect all forms">
                                     <input type="checkbox" id="selectAllFormsCheckbox" class="form-select-checkbox">
@@ -508,6 +485,97 @@
                     </div>
                 </section>
 
+                <!-- SECTION: ACCOUNT DASHBOARD -->
+                <section id="account" class="tab-pane">
+                    <div class="card" style="margin-bottom: 20px;">
+                        <h3 style="margin: 0 0 6px;">Account Dashboard</h3>
+                        <p class="hint" style="margin: 0 0 18px;">Manage your account details, per-form storage usage, password, and deletion.</p>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+                            <div style="background: var(--bg-secondary); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border);">
+                                <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Username</div>
+                                <strong id="acctUsername">—</strong>
+                            </div>
+                            <div style="background: var(--bg-secondary); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border);">
+                                <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Email</div>
+                                <strong id="acctEmail" style="word-break: break-all;">—</strong>
+                            </div>
+                            <div style="background: var(--bg-secondary); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border);">
+                                <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Storage</div>
+                                <strong id="acctStorageProvider">—</strong>
+                            </div>
+                            <div style="background: var(--bg-secondary); padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border);">
+                                <div style="font-size: 0.78rem; color: var(--text-muted); margin-bottom: 4px;">Total Media Used</div>
+                                <strong id="acctTotalStorage">0 B</strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Storage Provider & Onboarding Card -->
+                    <div id="userStorageCard" class="card storage-onboarding-card" style="margin-bottom: 20px;">
+                        <div class="storage-card-header">
+                            <h4 class="storage-card-title" id="storageCardTitle">
+                                <i class="fa-brands fa-google-drive" id="storageCardIcon" style="color:#059669;"></i>
+                                <span id="storageCardHeading">Asset & File Storage</span>
+                            </h4>
+                            <span id="storageStatusBadge" class="storage-badge badge-drive-off">
+                                <i class="fa-solid fa-spinner fa-spin"></i> Checking...
+                            </span>
+                        </div>
+                        <div class="storage-card-body" id="storageCardBody">
+                            Connect Google Drive to use images, file uploads, form banners and response attachments. Files will be stored in your own Drive and will not consume platform storage.
+                        </div>
+                        <div class="storage-card-actions" id="storageCardActions">
+                            <button type="button" id="connectGoogleDriveBtn" class="btn btn-primary btn-sm" style="display:inline-flex; align-items:center; gap:8px;">
+                                <i class="fa-brands fa-google"></i> Connect Google Drive
+                            </button>
+                            <button type="button" id="reconnectGoogleDriveBtn" class="btn btn-warning btn-sm" style="display:none; align-items:center; gap:8px;">
+                                <i class="fa-solid fa-rotate"></i> Reconnect Google Drive
+                            </button>
+                            <button type="button" id="disconnectGoogleDriveBtn" class="btn btn-outline-danger btn-sm" style="display:none; align-items:center; gap:8px;">
+                                <i class="fa-solid fa-unlink"></i> Disconnect Drive
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="card" style="margin-bottom: 20px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+                            <h3 style="margin: 0;">Storage by Form</h3>
+                            <button id="refreshAccountStorageBtn" class="btn btn-outline-secondary btn-sm" type="button">Refresh</button>
+                        </div>
+                        <div style="overflow-x: auto;">
+                            <table style="width: 100%; border-collapse: collapse; font-size: 0.88rem;">
+                                <thead>
+                                    <tr style="text-align: left; border-bottom: 1px solid var(--border); color: var(--text-muted);">
+                                        <th style="padding: 10px 8px;">Form</th>
+                                        <th style="padding: 10px 8px;">Responses</th>
+                                        <th style="padding: 10px 8px;">Files</th>
+                                        <th style="padding: 10px 8px;">Storage Used</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="acctStorageTableBody">
+                                    <tr><td colspan="4" style="padding: 18px 8px; text-align: center; color: var(--text-muted);">Open this tab to load storage usage.</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="card" style="margin-bottom: 20px;">
+                        <h3 style="margin: 0 0 6px;">Security</h3>
+                        <p class="hint" style="margin: 0 0 14px;">Update your login password.</p>
+                        <button id="changePasswordBtn" type="button" class="btn btn-primary">Change Password</button>
+                    </div>
+
+                    <div id="acctDangerZone" class="card" style="border-color: rgba(220, 38, 38, 0.35);">
+                        <h3 style="margin: 0 0 6px; color: var(--danger);">Delete Account</h3>
+                        <p class="hint" style="margin: 0 0 14px;">Permanently deactivate your account and disconnect Google Drive. This cannot be undone.</p>
+                        <div style="display: flex; gap: 10px; flex-wrap: wrap; max-width: 460px;">
+                            <input type="password" id="deleteAccountPassword" class="modal-input" placeholder="Enter your password to confirm" style="flex: 1; min-width: 220px; margin: 0;">
+                            <button id="deleteAccountBtn" type="button" class="btn" style="background: var(--danger); color: #fff; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-weight: 600;">Delete Account</button>
+                        </div>
+                        <p id="deleteAccountMsg" style="margin: 10px 0 0; font-size: 0.85rem; color: var(--danger); display: none;"></p>
+                    </div>
+                </section>
+
                 <!-- SECTION: BUILDER -->
                 <section id="builder" class="tab-pane">
                     <div class="card">
@@ -521,11 +589,11 @@
 
                         <div id="fieldBuilderList" class="builder-list"></div>
 
-                        <div style="display: flex; gap: 10px; margin-top: 15px;">
+                        <div id="builderBottomActions" style="display: flex; gap: 10px; margin-top: 15px;">
                             <button id="openAddSidebarBtn" class="btn btn-primary" style="flex: 1;">
-                                <i class="fa-solid fa-plus"></i> Add Field
+                                <i class="fa-solid fa-plus"></i> Add Question
                             </button>
-                            <button id="addSectionBtn" class="btn" style="flex: 1; border: 1px dashed var(--primary); color: var(--primary); background: rgba(37,99,235,0.05); font-weight: 500;">
+                            <button id="addSectionBtn" class="btn" style="flex: 1; border: 1px dashed var(--primary); color: var(--primary); background: rgba(8,145,178,0.08); font-weight: 500;">
                                 <i class="fa-solid fa-layer-group"></i> Add Section
                             </button>
                         </div>
@@ -548,6 +616,15 @@
                                 <input type="text" id="webTitleInput" placeholder="e.g., Workshop | Register Now">
                                 <p class="hint">The title as it appears in the browser tab.</p>
                             </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="customSlugInput">Custom Short Link (Optional)</label>
+                            <div style="display:flex; align-items:center; border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; background:var(--input-bg);">
+                                <span id="customSlugPrefix" style="padding:10px 12px; background:var(--bg-secondary); color:var(--text-muted); font-size:0.85rem; border-right:1px solid var(--border); white-space:nowrap;">/</span>
+                                <input type="text" id="customSlugInput" placeholder="e.g., techfest-2026" maxlength="40" spellcheck="false" autocomplete="off" style="border:none; margin:0; flex:1; background:transparent; text-transform:lowercase;">
+                            </div>
+                            <p class="hint">Leave blank to auto-generate. Letters, numbers, and hyphens only (max 40 chars).</p>
                         </div>
 
                         <div class="form-group">
@@ -619,35 +696,35 @@
                             <p class="hint" style="margin-bottom:12px;">Choose how duplicate submissions to this form are prevented.</p>
 
                             <div style="display:flex; flex-direction:column; gap:10px;">
-                                <!-- Standard -->
+                                <!-- Browser (Standard) -->
                                 <label style="display:flex; align-items:flex-start; gap:12px; padding:12px 16px; background:var(--bg-body); border:1px solid var(--border); border-radius:8px; cursor:pointer;">
                                     <input type="radio" name="multipleResponseProtection" value="standard" id="protectionStandard" checked style="margin-top:3px; width:16px; height:16px; accent-color:var(--primary);">
                                     <div>
-                                        <div style="font-weight:600; color:var(--text-main); font-size:0.95rem;">Standard — Browser-based</div>
-                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">One response per browser. No verification is required, but clearing browser data or using another browser may allow another response.</div>
+                                        <div style="font-weight:600; color:var(--text-main); font-size:0.95rem;">Browser — Standard</div>
+                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">One response per browser. Works on shared campus/office Wi-Fi with zero verification friction.</div>
                                     </div>
                                 </label>
 
-                                <!-- IP Lock -->
+                                <!-- Unique Field Check -->
                                 <label style="display:flex; align-items:flex-start; gap:12px; padding:12px 16px; background:var(--bg-body); border:1px solid var(--border); border-radius:8px; cursor:pointer;">
-                                    <input type="radio" name="multipleResponseProtection" value="ip" id="protectionIp" style="margin-top:3px; width:16px; height:16px; accent-color:var(--primary);">
-                                    <div>
-                                        <div style="font-weight:600; color:var(--text-main); font-size:0.95rem;">IP Lock — Network-based</div>
-                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">One response per internet connection. People sharing the same Wi-Fi may be treated as one respondent.</div>
-                                        <div style="margin-top:6px; display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; color:#d97706; background:rgba(217,119,6,0.1); padding:3px 8px; border-radius:4px; font-weight:500;">
-                                            <i class="fa-solid fa-triangle-exclamation"></i> Shared Wi-Fi warning: People sharing the same Wi-Fi may be treated as one respondent.
+                                    <input type="radio" name="multipleResponseProtection" value="unique_field" id="protectionUniqueField" style="margin-top:3px; width:16px; height:16px; accent-color:var(--primary);">
+                                    <div style="flex:1;">
+                                        <div style="font-weight:600; color:var(--text-main); font-size:0.95rem;">Unique Field — Email / Roll No / Phone</div>
+                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">Allow only one response per unique value in the selected field. Ideal for college forms.</div>
+                                        <div id="uniqueFieldSelectorWrap" style="margin-top:10px; display:none;">
+                                            <select id="uniqueFieldSelect" class="modal-input" style="height:36px; margin:0; max-width:320px; background:var(--input-bg); color:var(--text-main); border:1px solid var(--border); border-radius:6px; padding:0 10px; font-size:0.85rem;">
+                                                <option value="">Select a field...</option>
+                                            </select>
                                         </div>
                                     </div>
                                 </label>
 
-                                <!-- Strong -->
-                                <label style="display:flex; align-items:flex-start; gap:12px; padding:12px 16px; background:var(--bg-body); border:1px solid var(--border); border-radius:8px; opacity:0.6; cursor:not-allowed;">
-                                    <input type="radio" name="multipleResponseProtection" value="strong" id="protectionStrong" disabled style="margin-top:3px; width:16px; height:16px;">
+                                <!-- Google Account (Strict) -->
+                                <label style="display:flex; align-items:flex-start; gap:12px; padding:12px 16px; background:var(--bg-body); border:1px solid var(--border); border-radius:8px; cursor:pointer;">
+                                    <input type="radio" name="multipleResponseProtection" value="google" id="protectionGoogle" style="margin-top:3px; width:16px; height:16px; accent-color:var(--primary);">
                                     <div>
-                                        <div style="font-weight:600; color:var(--text-muted); font-size:0.95rem; display:flex; align-items:center; gap:8px;">
-                                            Strong — Verified email <span style="font-size:0.75rem; background:var(--border); color:var(--text-muted); padding:2px 8px; border-radius:12px; font-weight:500;">Coming soon</span>
-                                        </div>
-                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">One response per verified email using OTP. Coming soon.</div>
+                                        <div style="font-weight:600; color:var(--text-main); font-size:0.95rem;">Google Account — Strict</div>
+                                        <div class="hint" style="margin:4px 0 0; font-size:0.82rem; line-height:1.4;">One response per 1-click verified Google account (free OAuth, no OTP emails).</div>
                                     </div>
                                 </label>
                             </div>
@@ -892,8 +969,8 @@
                                     <input type="text" id="teamSearchInput" placeholder="Search by name, username, or email...">
                                 </div>
                                 <div style="display:flex; gap:8px; align-items:center;">
-                                    <label style="font-size:0.85rem; color:var(--text-muted); margin:0;">Status:</label>
-                                    <select id="userStatusFilter" class="modal-input" style="height:36px; width:auto; border-radius:6px; padding:0 8px; font-size:0.85rem; margin-bottom:0;">
+                                    <label style="font-size:0.85rem; color:var(--text-muted); margin:0; white-space:nowrap;">Status:</label>
+                                    <select id="userStatusFilter" class="modal-input" style="height:36px; width:auto; min-width:128px; border-radius:6px; padding:0 10px; font-size:0.85rem; margin:0; background:var(--input-bg); color:var(--text-main); border:1px solid var(--border);">
                                         <option value="all">All Statuses</option>
                                         <option value="active">Active</option>
                                         <option value="banned">Banned</option>
@@ -901,8 +978,8 @@
                                     </select>
                                 </div>
                                 <div style="display:flex; gap:8px; align-items:center;">
-                                    <label style="font-size:0.85rem; color:var(--text-muted); margin:0;">Plan:</label>
-                                    <select id="userPlanFilter" class="modal-input" style="height:36px; width:auto; border-radius:6px; padding:0 8px; font-size:0.85rem; margin-bottom:0;">
+                                    <label style="font-size:0.85rem; color:var(--text-muted); margin:0; white-space:nowrap;">Plan:</label>
+                                    <select id="userPlanFilter" class="modal-input" style="height:36px; width:auto; min-width:110px; border-radius:6px; padding:0 10px; font-size:0.85rem; margin:0; background:var(--input-bg); color:var(--text-main); border:1px solid var(--border);">
                                         <option value="all">All Plans</option>
                                         <option value="free">Free</option>
                                         <option value="pro">Pro</option>

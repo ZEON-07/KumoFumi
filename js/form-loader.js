@@ -28,7 +28,6 @@ function parseFormattedText(text) {
         const identifier = formSlug || formId;
 
         try {
-            console.log("Fetching form config from backend for:", identifier);
             const res = await axios.get(`${API_BASE}/api/forms/${identifier}`, {
                 validateStatus: () => true
             });
@@ -50,7 +49,6 @@ function parseFormattedText(text) {
                 status: savedForm.status || "open",
                 design: savedForm.design
             };
-            console.log("Loaded form context:", window.formContext);
 
             // Trigger DOM update manually since we might be async
             if (document.readyState === "loading") {

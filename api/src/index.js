@@ -1,5 +1,4 @@
 import { verifyToken, signToken, checkPassword, hashPassword, verifyUserPassword, verifySubAdminPassword } from './auth.js';
-import { sendPasswordResetEmail } from './email.js';
 import {
 	validate,
 	signupSchema,
@@ -17,7 +16,7 @@ import {
 	updateLimitsSchema,
 	updateStorageProviderSchema,
 } from './validation.js';
-import { encryptToken, decryptToken } from './crypto.js';
+import { encryptToken, decryptToken, createOAuthState, verifyOAuthState } from './crypto.js';
 import {
 	getGoogleAuthUrl,
 	exchangeOAuthCode,
@@ -198,8 +197,36 @@ function buildAuthCookie(token, isProduction) {
 }
 
 export default {
-	async fetch(request, env) {
+	async fetch(request, env, ctx) {
 		const url = new URL(request.url);
+
+		// Short form URL redirect: /<username>/<slug> (or legacy /f/<username>/<slug> and /f/<slug>) -> /form.html?form=<slug>
+		const reservedPrefixes = new Set(['api', 'css', 'js', 'img', 'f', 'assets', 'storage', 'favicon.ico']);
+		const directUserFormMatch = url.pathname.match(/^\/([^\/\.]+)\/([^\/\.]+)\/?$/);
+		const userShortFormMatch = url.pathname.match(/^\/f\/([^\/]+)\/([^\/]+)\/?$/);
+		const resolvedUserForm = userShortFormMatch || (directUserFormMatch && !reservedPrefixes.has(directUserFormMatch[1].toLowerCase()) ? directUserFormMatch : null);
+		if (resolvedUserForm) {
+			const ownerParam = decodeURIComponent(resolvedUserForm[1]).trim().toLowerCase();
+			const slugParam = decodeURIComponent(resolvedUserForm[2]).trim();
+			const isAdminOwner = ownerParam === 'admin' || ownerParam === 'superadmin';
+			const matchedForm = isAdminOwner
+				? await env.DB.prepare(
+					"SELECT slug FROM forms WHERE slug = ? AND (created_by IS NULL OR created_by = '' OR LOWER(created_by) IN ('superadmin', 'super admin'))",
+				).bind(slugParam).first()
+				: await env.DB.prepare(
+					'SELECT slug FROM forms WHERE slug = ? AND LOWER(created_by) = ?',
+				).bind(slugParam, ownerParam).first();
+			if (!matchedForm) {
+				return new Response('Form not found', { status: 404 });
+			}
+			return Response.redirect(`${url.origin}/form.html?form=${encodeURIComponent(matchedForm.slug)}`, 302);
+		}
+
+		const shortFormMatch = url.pathname.match(/^\/f\/([^\/]+)\/?$/);
+		if (shortFormMatch) {
+			const slug = shortFormMatch[1];
+			return Response.redirect(`${url.origin}/form.html?form=${encodeURIComponent(slug)}`, 302);
+		}
 
 		// Clean URL rewriting: /page -> /page.html
 		let isCleanUrl = false;
@@ -333,6 +360,11 @@ export default {
 			}
 
 			// 2b. Forgot Password (Request Reset Link)
+			// 2b. Forgot Password via Google OAuth (replaces Resend email reset)
+			if (url.pathname === '/api/auth/forgot-password/google' && request.method === 'GET') {
+				return handleGooglePasswordResetStart(url, env, secureRes);
+			}
+
 			if (url.pathname === '/api/auth/forgot-password' && request.method === 'POST') {
 				const forgotLimit = ip === 'unknown' ? 100 : 5;
 				const isAllowed = await checkKvRateLimit(env.LIMITER, `forgot_pwd:${ip}`, forgotLimit, 900); // 5 per 15 min in prod
@@ -409,9 +441,15 @@ export default {
 				return getFormStats(id, env, secureRes);
 			}
 
-			// 5b. Google OAuth Callback (Public Redirect from Google)
+			// 5b. Google OAuth Callback (Public Redirect from Google — handles both creator Drive & respondent verification)
 			if (url.pathname === '/api/storage/google/callback' && request.method === 'GET') {
 				return handleGoogleOAuthCallback(url, env, secureRes, request);
+			}
+
+			// 5b2. Public Respondent Google Sign-In Start (for Google Account duplicate protection)
+			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/google-auth$/) && request.method === 'GET') {
+				const slug = url.pathname.split('/')[3];
+				return handleRespondentGoogleAuthStart(slug, url, env, secureRes);
 			}
 
 			// 5c. Protected Asset Streaming Proxy (Public/Owner Access Enforced Internally)
@@ -441,6 +479,16 @@ export default {
 			// 6. User Profile & Quotas (Dashboard)
 			if (url.pathname === '/api/user/me' && request.method === 'GET') {
 				return getUserProfileAndQuota(user, env, secureRes);
+			}
+
+			// 6aa. User Storage Breakdown per Form
+			if (url.pathname === '/api/user/storage-breakdown' && request.method === 'GET') {
+				return getUserStorageBreakdown(user, env, secureRes);
+			}
+
+			// 6ab. Self-Delete Account (non-superadmin, requires password confirmation)
+			if (url.pathname === '/api/user/account' && request.method === 'DELETE') {
+				return handleSelfDeleteAccount(user, request, env, secureRes);
 			}
 
 			// 6a. Storage Status
@@ -619,7 +667,7 @@ export default {
 			// 8. Create Form
 			if (url.pathname === '/api/forms' && request.method === 'POST') {
 				const data = await parseAndValidate(request, saveFormSchema, 10485760);
-				return saveForm(data, env, secureRes, user);
+				return saveForm(data, env, secureRes, user, ctx);
 			}
 
 			// 9. Delete Form (Single or Bulk)
@@ -630,6 +678,12 @@ export default {
 				}
 				if (!data.slug) throw new Error('Slug or slugs array is required');
 				return deleteForm(data.slug, env, secureRes, user);
+			}
+
+			// 9b. Duplicate Form
+			if (url.pathname.match(/^\/api\/forms\/[^\/]+\/duplicate$/) && request.method === 'POST') {
+				const target = url.pathname.split('/')[3];
+				return duplicateForm(target, env, secureRes, user, ctx);
 			}
 
 			// 10. Update Form Status
@@ -668,7 +722,7 @@ export default {
 			if (url.pathname.match(/^\/api\/forms\/[^\/]+$/) && request.method === 'PUT') {
 				const id = url.pathname.split('/').pop();
 				const data = await parseAndValidate(request, updateFormSchema, 10485760);
-				return updateForm(id, data, env, secureRes, user);
+				return updateForm(id, data, env, secureRes, user, ctx);
 			}
 
 			// If no API route matched
@@ -799,6 +853,13 @@ async function handleSignup(data, env, secureRes, request) {
 	);
 }
 
+function getJwtSecret(env) {
+	if (!env.JWT_SECRET) {
+		throw new Error('Server misconfiguration: JWT_SECRET is not configured.');
+	}
+	return env.JWT_SECRET;
+}
+
 async function handleLogin(data, env, secureRes, request) {
 	const { password, username, identifier } = data;
 	const rawIdent = (identifier || username || '').trim();
@@ -811,9 +872,16 @@ async function handleLogin(data, env, secureRes, request) {
 	// --- STEP 1: Always try superadmin credentials first for superadmin identifiers ---
 	// This ensures a DB user named "admin" cannot shadow the superadmin.
 	if (isSuperAdminIdent) {
+		if (!env.ADMIN_PASSWORD) {
+			console.error('[SECURITY_MISCONFIG] ADMIN_PASSWORD is not configured.');
+			return secureRes(JSON.stringify({ success: false, error: 'Server authentication is not configured.' }), {
+				status: 500,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
 		const isValid = await checkPassword(password, env.ADMIN_PASSWORD);
 		if (isValid) {
-			const token = await signToken({ role: 'superadmin', username: 'Super Admin', plan: 'admin' }, env.ADMIN_PASSWORD);
+			const token = await signToken({ role: 'superadmin', username: 'Super Admin', plan: 'admin' }, getJwtSecret(env));
 			const cookieHeader = buildAuthCookie(token, isProduction);
 			return secureRes(
 				JSON.stringify({
@@ -919,7 +987,7 @@ async function handleLogin(data, env, secureRes, request) {
 			status: userRecord.status,
 			tv: userRecord.token_version || 1,
 		},
-		env.ADMIN_PASSWORD,
+		getJwtSecret(env),
 	);
 
 	const cookieHeader = buildAuthCookie(token, isProduction);
@@ -947,98 +1015,47 @@ async function handleLogin(data, env, secureRes, request) {
 }
 
 async function handleForgotPassword(data, env, secureRes, request) {
-	const { identifier } = data;
-	const rawIdent = (identifier || '').trim();
-	const normIdent = rawIdent.toLowerCase();
-
-	const genericSuccessMsg = 'If an active account exists with that username or email address, a password reset link has been sent.';
-
-	if (!rawIdent) {
-		return secureRes(JSON.stringify({ success: false, error: 'Please enter your username or email address.' }), {
-			status: 400,
-			headers: { 'Content-Type': 'application/json' },
-		});
-	}
-
-	// Lookup active user
-	const user = await env.DB.prepare(
-		`SELECT id, name, username, email, status FROM admin_users 
-		 WHERE status = 'active' AND (normalized_username = ? OR normalized_email = ? OR username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE)`
-	)
-		.bind(normIdent, normIdent, rawIdent, rawIdent)
-		.first();
-
-	// If no user exists, or user has no email, return generic success to prevent account enumeration
-	if (!user || !user.email) {
-		logSecurityEvent(request, 'FORGOT_PASSWORD_USER_NOT_FOUND', { identifier: normIdent });
-		return secureRes(JSON.stringify({ success: true, message: genericSuccessMsg }), {
-			headers: { 'Content-Type': 'application/json' },
-		});
-	}
-
-	// Generate cryptographically secure random token (32 bytes = 64 hex characters)
-	const rawTokenBytes = new Uint8Array(32);
-	crypto.getRandomValues(rawTokenBytes);
-	const rawToken = Array.from(rawTokenBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-
-	// Compute SHA-256 hash of the token for storage
-	const enc = new TextEncoder();
-	const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(rawToken));
-	const tokenHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-
-	const now = Date.now();
-	const expiresAt = now + 60 * 60 * 1000; // 1 hour expiration
-	const tokenId = crypto.randomUUID();
-
-	// Invalidate any older unused reset tokens for this user
-	await env.DB.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL')
-		.bind(now, user.id)
-		.run();
-
-	// Store new reset token
-	await env.DB.prepare(
-		'INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)'
-	)
-		.bind(tokenId, user.id, tokenHash, expiresAt, now)
-		.run();
-
-	// Determine frontend base URL
-	const originHeader = request.headers.get('Origin');
-	const refererHeader = request.headers.get('Referer');
-	let baseUrl = '';
-	if (originHeader) {
-		baseUrl = originHeader;
-	} else if (refererHeader) {
-		try {
-			baseUrl = new URL(refererHeader).origin;
-		} catch (_) {}
-	}
-	if (!baseUrl) {
-		const host = request.headers.get('Host') || '127.0.0.1:3000';
-		baseUrl = host.includes('localhost') || host.includes('127.0.0.1') ? `http://${host}` : `https://${host}`;
-	}
-
-	const resetUrl = `${baseUrl.replace(/\/+$/, '')}/index.html?mode=reset-password&token=${rawToken}`;
-
-	// Dispatch email
-	await sendPasswordResetEmail({
-		toEmail: user.email,
-		userName: user.name || user.username,
-		resetUrl,
-		env,
-	});
-
-	logSecurityEvent(request, 'FORGOT_PASSWORD_REQUESTED', { username: user.username, email: user.email });
-
-	const isDev = env.ENVIRONMENT !== 'production';
 	return secureRes(
 		JSON.stringify({
-			success: true,
-			message: genericSuccessMsg,
-			...(isDev ? { devResetUrl: resetUrl, devToken: rawToken } : {}),
+			success: false,
+			error: 'Email reset links have been replaced with Google Account verification. Use "Continue with Google" to reset your password.',
 		}),
-		{ headers: { 'Content-Type': 'application/json' } },
+		{ status: 410, headers: { 'Content-Type': 'application/json' } },
 	);
+}
+
+async function handleGooglePasswordResetStart(url, env, secureRes) {
+	try {
+		if (!env.GOOGLE_CLIENT_ID) {
+			return secureRes(JSON.stringify({ success: false, error: 'Google OAuth is not configured on this server.' }), {
+				status: 500,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+		const stateSecret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY;
+		if (!stateSecret) {
+			throw new Error('Server misconfiguration: JWT_SECRET is required.');
+		}
+		const state = await createOAuthState(`pwreset:${crypto.randomUUID()}`, stateSecret);
+		const redirectUri = env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
+		const params = new URLSearchParams({
+			client_id: env.GOOGLE_CLIENT_ID,
+			redirect_uri: redirectUri,
+			response_type: 'code',
+			scope: 'openid email',
+			prompt: 'select_account',
+			state,
+		});
+		const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+		return secureRes(JSON.stringify({ success: true, url: authUrl, authUrl }), {
+			headers: { 'Content-Type': 'application/json' },
+		});
+	} catch (e) {
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
 }
 
 async function handleResetPassword(data, env, secureRes, request) {
@@ -1132,14 +1149,34 @@ async function isAuthenticated(request, env) {
 	}
 	if (!token) return null;
 
-	const payload = await verifyToken(token, env.ADMIN_PASSWORD);
+	if (!env.JWT_SECRET) {
+		console.error('[SECURITY_MISCONFIG] JWT_SECRET is not configured.');
+		return null;
+	}
+	const payload = await verifyToken(token, env.JWT_SECRET);
 	if (!payload) return null;
 
 	if (payload.role === 'superadmin') {
+		let saDrive = {};
+		if (env.LIMITER) {
+			try {
+				const raw = await env.LIMITER.get('superadmin_drive_config');
+				if (raw) saDrive = JSON.parse(raw);
+			} catch (_) {
+				// Ignore malformed KV cache
+			}
+		}
 		return {
 			...payload,
+			id: 'superadmin',
 			role: 'superadmin',
 			storage_provider: 'cloudinary',
+			drive_status: saDrive.drive_status || 'not_connected',
+			drive_refresh_token_encrypted: saDrive.drive_refresh_token_encrypted || null,
+			drive_root_folder_id: saDrive.drive_root_folder_id || null,
+			drive_email: saDrive.drive_email || null,
+			drive_connected_at: saDrive.drive_connected_at || null,
+			drive_error_message: saDrive.drive_error_message || null,
 		};
 	}
 
@@ -1212,8 +1249,12 @@ async function getUserProfileAndQuota(user, env, secureRes) {
 	let respCount = 0;
 
 	if (isSuperAdmin(user)) {
-		const f = await env.DB.prepare('SELECT COUNT(*) as count FROM forms').first();
-		const r = await env.DB.prepare('SELECT COUNT(*) as count FROM responses').first();
+		const f = await env.DB.prepare(
+			"SELECT COUNT(*) as count FROM forms WHERE created_by IS NULL OR created_by = '' OR LOWER(created_by) IN ('superadmin', 'super admin')",
+		).first();
+		const r = await env.DB.prepare(
+			"SELECT COUNT(*) as count FROM responses r JOIN forms f ON r.form_slug = f.slug WHERE f.created_by IS NULL OR f.created_by = '' OR LOWER(f.created_by) IN ('superadmin', 'super admin')",
+		).first();
 		formCount = f?.count || 0;
 		respCount = r?.count || 0;
 	} else {
@@ -1259,6 +1300,110 @@ async function getUserProfileAndQuota(user, env, secureRes) {
 		}),
 		{ headers: { 'Content-Type': 'application/json' } },
 	);
+}
+
+async function getUserStorageBreakdown(user, env, secureRes) {
+	const isSA = isSuperAdmin(user);
+	const formsRes = isSA
+		? await env.DB.prepare("SELECT id, slug, name, status, storage_provider, updated_at FROM forms WHERE created_by IS NULL OR created_by = '' OR LOWER(created_by) IN ('superadmin', 'super admin') ORDER BY updated_at DESC").all()
+		: await env.DB.prepare('SELECT id, slug, name, status, storage_provider, updated_at FROM forms WHERE created_by = ? OR created_by = ? ORDER BY updated_at DESC').bind(user.username, user.id || '').all();
+
+	const forms = formsRes.results || [];
+	const assetsRes = isSA
+		? await env.DB.prepare("SELECT form_id, COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM form_assets WHERE LOWER(COALESCE(owner_user_id, '')) IN ('superadmin', 'super admin', '') GROUP BY form_id").all()
+		: await env.DB.prepare('SELECT form_id, COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM form_assets WHERE owner_user_id = ? GROUP BY form_id').bind(user.id || '').all();
+
+	const assetMap = new Map();
+	for (const row of (assetsRes.results || [])) {
+		assetMap.set(row.form_id, {
+			fileCount: row.file_count || 0,
+			totalBytes: row.total_bytes || 0,
+		});
+	}
+
+	const respRes = await env.DB.prepare('SELECT form_id, COUNT(*) AS resp_count FROM responses GROUP BY form_id').all();
+	const respMap = new Map();
+	for (const row of (respRes.results || [])) {
+		respMap.set(row.form_id, row.resp_count || 0);
+	}
+
+	let grandTotalBytes = 0;
+	let grandTotalFiles = 0;
+	const breakdown = forms.map((f) => {
+		const a = assetMap.get(f.id) || { fileCount: 0, totalBytes: 0 };
+		grandTotalBytes += a.totalBytes;
+		grandTotalFiles += a.fileCount;
+		return {
+			id: f.id,
+			slug: f.slug,
+			name: f.name,
+			status: f.status || 'open',
+			storageProvider: f.storage_provider || user.storage_provider || 'none',
+			fileCount: a.fileCount,
+			storageBytes: a.totalBytes,
+			responseCount: respMap.get(f.id) || 0,
+			updatedAt: f.updated_at,
+		};
+	});
+
+	return secureRes(
+		JSON.stringify({
+			success: true,
+			totalBytes: grandTotalBytes,
+			totalFiles: grandTotalFiles,
+			forms: breakdown,
+		}),
+		{ headers: { 'Content-Type': 'application/json' } },
+	);
+}
+
+async function handleSelfDeleteAccount(user, request, env, secureRes) {
+	if (isSuperAdmin(user) || !user?.id) {
+		return secureRes(JSON.stringify({ success: false, error: 'Super Admin account cannot be deleted from the dashboard.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+	const body = await parseAndValidate(request, null, 2048);
+	const password = (body?.password || '').toString();
+	if (!password) {
+		return secureRes(JSON.stringify({ success: false, error: 'Please enter your password to confirm account deletion.' }), {
+			status: 400,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const dbUser = await env.DB.prepare('SELECT id, username, email, password_hash, salt FROM admin_users WHERE id = ?').bind(user.id).first();
+	if (!dbUser) {
+		return secureRes(JSON.stringify({ success: false, error: 'Account not found.' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const valid = await verifyUserPassword(password, dbUser.password_hash, dbUser.salt);
+	if (!valid) {
+		return secureRes(JSON.stringify({ success: false, error: 'Incorrect password.' }), {
+			status: 401,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const now = Date.now();
+	await env.DB.prepare(
+		"UPDATE admin_users SET status = 'deleted', deleted_at = ?, delete_reason = 'User requested deletion', drive_refresh_token_encrypted = NULL, drive_status = 'not_connected', token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?"
+	).bind(now, now, dbUser.id).run();
+
+	if (env.LIMITER) {
+		await env.LIMITER.delete(`drive_access_token:${dbUser.id}`);
+	}
+
+	return secureRes(JSON.stringify({ success: true, message: 'Account deleted.' }), {
+		headers: {
+			'Content-Type': 'application/json',
+			'Set-Cookie': 'token=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax',
+		},
+	});
 }
 
 // ==========================================
@@ -1916,7 +2061,59 @@ async function getAllForms(env, secureRes, user) {
 	}
 }
 
-async function saveForm(data, env, secureRes, user) {
+async function duplicateForm(target, env, secureRes, user, ctx = null) {
+	const existing = await env.DB.prepare('SELECT * FROM forms WHERE id = ? OR slug = ?').bind(target, target).first();
+	if (!existing) {
+		return secureRes(JSON.stringify({ success: false, error: 'Form not found.' }), {
+			status: 404,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	const allowed = await isFormOwner(existing.slug, env, user);
+	if (!allowed) {
+		return secureRes(JSON.stringify({ success: false, error: 'Forbidden: You do not own this form.' }), {
+			status: 403,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+
+	let fields = [];
+	let design = {};
+	try { fields = JSON.parse(existing.config || '[]'); } catch (_) { fields = []; }
+	try { design = JSON.parse(existing.design || '{}'); } catch (_) { design = {}; }
+
+	const now = Date.now();
+	const clonedFields = (Array.isArray(fields) ? fields : []).map((f, idx) => ({
+		...f,
+		id: `field_${now}_${idx}_${Math.random().toString(36).substring(2, 6)}`,
+	}));
+	const copyTitle = `${existing.name || 'Untitled Form'} (Copy)`;
+	const clonedDesign = {
+		...design,
+		formTitle: copyTitle,
+	};
+
+	return saveForm(
+		{
+			title: copyTitle,
+			description: clonedDesign.formDescription || '',
+			fields: clonedFields,
+			design: clonedDesign,
+			multipleResponseProtection: clonedDesign.multipleResponseProtection || 'standard',
+			uniqueFieldId: null, // field IDs changed; user can re-pick if using unique_field
+			allowMultipleResponses: clonedDesign.allowMultipleResponses !== false,
+			responseLimit: clonedDesign.responseLimit || null,
+			closingDate: clonedDesign.closingDate || null,
+		},
+		env,
+		secureRes,
+		user,
+		ctx,
+	);
+}
+
+async function saveForm(data, env, secureRes, user, ctx = null) {
 	const limits = await resolveUserLimits(user.id, user.plan, env);
 
 	// Quota Check: Maximum Forms
@@ -1980,16 +2177,12 @@ async function saveForm(data, env, secureRes, user) {
 	};
 
 	const protectionMode = data.multipleResponseProtection || design.multipleResponseProtection || 'standard';
-	if (protectionMode === 'strong') {
-		return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and cannot be saved.' }), {
-			status: 400,
-			headers: { 'Content-Type': 'application/json' },
-		});
-	}
+	const uniqueFieldId = protectionMode === 'unique_field' ? (data.uniqueFieldId || design.uniqueFieldId || null) : null;
 
 	const cleanDesign = {
 		...design,
 		multipleResponseProtection: protectionMode,
+		uniqueFieldId,
 		banner: design.banner || null,
 		logoLight: design.logoLight || null,
 		logoDark: design.logoDark || null,
@@ -2016,22 +2209,48 @@ async function saveForm(data, env, secureRes, user) {
 		}
 	}
 
-	let baseSlug = title
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, '-')
-		.replace(/(^-|-$)/g, '');
-	if (!baseSlug) baseSlug = 'form';
+	const requestedSlug = typeof data.slug === 'string' ? data.slug.trim() : '';
+	let slug = '';
+	if (requestedSlug) {
+		slug = requestedSlug
+			.toLowerCase()
+			.replace(/[^a-z0-9-]+/g, '-')
+			.replace(/-+/g, '-')
+			.replace(/(^-|-$)/g, '')
+			.slice(0, 40);
+		const reserved = new Set(['api', 'admin', 'builder', 'login', 'index', 'form', 'assets', 'storage']);
+		if (!slug || reserved.has(slug)) {
+			return secureRes(JSON.stringify({ success: false, error: 'That custom slug is invalid or reserved. Use letters, numbers, and hyphens.' }), {
+				status: 400,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+		const taken = await env.DB.prepare('SELECT id FROM forms WHERE slug = ?').bind(slug).first();
+		if (taken) {
+			return secureRes(JSON.stringify({ success: false, error: `The slug "${slug}" is already taken. Try another.` }), {
+				status: 409,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+	} else {
+		let baseSlug = title
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/(^-|-$)/g, '')
+			.slice(0, 40);
+		if (!baseSlug) baseSlug = 'form';
 
-	let slug = baseSlug;
-	let counter = 0;
-	let exists = true;
-	while (exists) {
-		const check = await env.DB.prepare('SELECT id FROM forms WHERE slug = ?').bind(slug).first();
-		if (!check) {
-			exists = false;
-		} else {
-			counter++;
-			slug = `${baseSlug}-${counter}`;
+		slug = baseSlug;
+		let counter = 0;
+		let exists = true;
+		while (exists) {
+			const check = await env.DB.prepare('SELECT id FROM forms WHERE slug = ?').bind(slug).first();
+			if (!check) {
+				exists = false;
+			} else {
+				counter++;
+				slug = `${baseSlug}-${counter}`;
+			}
 		}
 	}
 
@@ -2039,22 +2258,32 @@ async function saveForm(data, env, secureRes, user) {
 	const now = Date.now();
 	const creator = user && user.username ? user.username : 'superadmin';
 
-	// Offload sanitized form definition to owner's Google Drive if connected
+	// Offload sanitized form definition to owner's Google Drive in the background so form creation returns immediately
 	let driveFileId = null;
 	if (user && user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
-		try {
-			const accessToken = await getValidDriveAccessToken(user, env);
-			driveFileId = await saveFormDefinitionToDrive(accessToken, user, id, {
-				id,
-				slug,
-				title,
-				fields,
-				design: cleanDesign,
-				status: 'open',
-				version: 1,
-			});
-		} catch (driveErr) {
-			console.warn('[DRIVE_FORM_OFFLOAD_WARNING]', driveErr.message);
+		const syncToDrive = async () => {
+			try {
+				const accessToken = await getValidDriveAccessToken(user, env);
+				const newDriveId = await saveFormDefinitionToDrive(accessToken, user, id, {
+					id,
+					slug,
+					title,
+					fields,
+					design: cleanDesign,
+					status: 'open',
+					version: 1,
+				}, env);
+				if (newDriveId) {
+					await env.DB.prepare('UPDATE forms SET drive_file_id = ? WHERE id = ?').bind(newDriveId, id).run();
+				}
+			} catch (driveErr) {
+				console.warn('[DRIVE_FORM_OFFLOAD_WARNING]', driveErr.message);
+			}
+		};
+		if (ctx && typeof ctx.waitUntil === 'function') {
+			ctx.waitUntil(syncToDrive());
+		} else {
+			await syncToDrive();
 		}
 	}
 
@@ -2073,7 +2302,7 @@ async function saveForm(data, env, secureRes, user) {
 	});
 }
 
-async function updateForm(targetId, data, env, secureRes, user) {
+async function updateForm(targetId, data, env, secureRes, user, ctx = null) {
 	if (!(await isFormOwner(targetId, env, user))) {
 		return secureRes(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
 	}
@@ -2119,7 +2348,33 @@ async function updateForm(targetId, data, env, secureRes, user) {
 		});
 	}
 	const resolvedId = formRecord.id;
-	const formSlug = formRecord.slug;
+	let formSlug = formRecord.slug;
+	const requestedUpdateSlug = typeof data.slug === 'string' ? data.slug.trim() : '';
+	if (requestedUpdateSlug) {
+		const cleanedSlug = requestedUpdateSlug
+			.toLowerCase()
+			.replace(/[^a-z0-9-]+/g, '-')
+			.replace(/-+/g, '-')
+			.replace(/(^-|-$)/g, '')
+			.slice(0, 40);
+		const reserved = new Set(['api', 'admin', 'builder', 'login', 'index', 'form', 'assets', 'storage']);
+		if (!cleanedSlug || reserved.has(cleanedSlug)) {
+			return secureRes(JSON.stringify({ success: false, error: 'That custom slug is invalid or reserved. Use letters, numbers, and hyphens.' }), {
+				status: 400,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+		if (cleanedSlug !== formRecord.slug) {
+			const taken = await env.DB.prepare('SELECT id FROM forms WHERE slug = ? AND id != ?').bind(cleanedSlug, resolvedId).first();
+			if (taken) {
+				return secureRes(JSON.stringify({ success: false, error: `The slug "${cleanedSlug}" is already taken. Try another.` }), {
+					status: 409,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
+			formSlug = cleanedSlug;
+		}
+	}
 	const updateTime = Date.now();
 
 	const resolvedTitle = updatedTitle !== undefined ? updatedTitle : (formRecord.name || 'Untitled Form');
@@ -2134,17 +2389,15 @@ async function updateForm(targetId, data, env, secureRes, user) {
 				: (existingDesign.formDescription || '');
 
 	const updatedProtectionMode = data.multipleResponseProtection || updatedDesign?.multipleResponseProtection || existingDesign.multipleResponseProtection || 'standard';
-	if (updatedProtectionMode === 'strong') {
-		return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and cannot be saved.' }), {
-			status: 400,
-			headers: { 'Content-Type': 'application/json' },
-		});
-	}
+	const updatedUniqueFieldId = updatedProtectionMode === 'unique_field'
+		? (data.uniqueFieldId !== undefined ? data.uniqueFieldId : (updatedDesign?.uniqueFieldId !== undefined ? updatedDesign.uniqueFieldId : (existingDesign.uniqueFieldId || null)))
+		: null;
 
 	const cleanDesign = {
 		...existingDesign,
 		...(updatedDesign || {}),
 		multipleResponseProtection: updatedProtectionMode,
+		uniqueFieldId: updatedUniqueFieldId,
 		banner: updatedDesign?.banner !== undefined ? updatedDesign.banner : (existingDesign.banner || null),
 		logoLight: updatedDesign?.logoLight !== undefined ? updatedDesign.logoLight : (existingDesign.logoLight || null),
 		logoDark: updatedDesign?.logoDark !== undefined ? updatedDesign.logoDark : (existingDesign.logoDark || null),
@@ -2174,31 +2427,46 @@ async function updateForm(targetId, data, env, secureRes, user) {
 
 	let driveFileId = formRecord.drive_file_id || null;
 	if (user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
-		try {
-			const accessToken = await getValidDriveAccessToken(user, env);
-			driveFileId = await saveFormDefinitionToDrive(accessToken, user, resolvedId, {
-				id: resolvedId,
-				slug: formSlug,
-				title: resolvedTitle,
-				fields: resolvedFields,
-				design: cleanDesign,
-				status: formRecord.status || 'open',
-				version: (formRecord.version || 1) + 1,
-			});
-		} catch (e) {
-			console.warn('[DRIVE_FORM_UPDATE_WARNING]', e.message);
+		const syncUpdateToDrive = async () => {
+			try {
+				const accessToken = await getValidDriveAccessToken(user, env);
+				const updatedDriveId = await saveFormDefinitionToDrive(accessToken, user, resolvedId, {
+					id: resolvedId,
+					slug: formSlug,
+					title: resolvedTitle,
+					fields: resolvedFields,
+					design: cleanDesign,
+					status: formRecord.status || 'open',
+					version: (formRecord.version || 1) + 1,
+				}, env);
+				if (updatedDriveId) {
+					await env.DB.prepare('UPDATE forms SET drive_file_id = ? WHERE id = ?').bind(updatedDriveId, resolvedId).run();
+				}
+			} catch (e) {
+				console.warn('[DRIVE_FORM_UPDATE_WARNING]', e.message);
+			}
+		};
+		if (ctx && typeof ctx.waitUntil === 'function') {
+			ctx.waitUntil(syncUpdateToDrive());
+		} else {
+			await syncUpdateToDrive();
 		}
 	}
 
+	const slugChanged = formSlug !== formRecord.slug;
 	await env.DB.prepare(
 		`
 		UPDATE forms 
-		SET name=?, config=?, design=?, updated_at=?, storage_provider=?, drive_file_id=?, version=version+1
+		SET slug=?, name=?, config=?, design=?, updated_at=?, storage_provider=?, drive_file_id=?, version=version+1
 		WHERE id=?
 	`,
 	)
-		.bind(resolvedTitle, JSON.stringify(resolvedFields), JSON.stringify(cleanDesign), updateTime, user.storage_provider || 'none', driveFileId, resolvedId)
+		.bind(formSlug, resolvedTitle, JSON.stringify(resolvedFields), JSON.stringify(cleanDesign), updateTime, user.storage_provider || 'none', driveFileId, resolvedId)
 		.run();
+	if (slugChanged) {
+		await env.DB.prepare('UPDATE responses SET form_slug = ? WHERE form_id = ?').bind(formSlug, resolvedId).run();
+		await env.DB.prepare('UPDATE form_stats SET form_slug = ? WHERE form_slug = ?').bind(formSlug, formRecord.slug).run();
+	}
 
 	return secureRes(JSON.stringify({ success: true, id: resolvedId, slug: formSlug }), {
 		headers: { 'Content-Type': 'application/json' },
@@ -2293,14 +2561,65 @@ function escapeHtml(str) {
 }
 
 async function handleGoogleOAuthStart(user, url, env, secureRes) {
+	const userId = user?.id || (isSuperAdmin(user) ? 'superadmin' : null);
+	if (!userId) {
+		return secureRes(
+			JSON.stringify({
+				success: false,
+				error: 'Authentication required to connect Google Drive.',
+			}),
+			{ status: 400, headers: { 'Content-Type': 'application/json' } },
+		);
+	}
 	try {
 		const redirectUri = url.searchParams.get('redirect_uri') || env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
-		const authUrl = await getGoogleAuthUrl(user.id, env, redirectUri);
-		return secureRes(JSON.stringify({ success: true, url: authUrl }), {
+		const authUrl = await getGoogleAuthUrl(userId, env, redirectUri);
+		return secureRes(JSON.stringify({ success: true, url: authUrl, authUrl }), {
 			headers: { 'Content-Type': 'application/json' },
 		});
 	} catch (e) {
 		console.error('handleGoogleOAuthStart error:', e.message);
+		return secureRes(JSON.stringify({ success: false, error: e.message }), {
+			status: 500,
+			headers: { 'Content-Type': 'application/json' },
+		});
+	}
+}
+
+async function handleRespondentGoogleAuthStart(slug, url, env, secureRes) {
+	try {
+		if (!env.GOOGLE_CLIENT_ID) {
+			return secureRes(JSON.stringify({ success: false, error: 'Google Sign-In is not configured on this server.' }), {
+				status: 500,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+		const form = await env.DB.prepare('SELECT id, slug FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
+		if (!form) {
+			return secureRes(JSON.stringify({ success: false, error: 'Form not found.' }), {
+				status: 404,
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
+		const stateSecret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY;
+		if (!stateSecret) {
+			throw new Error('Server misconfiguration: JWT_SECRET is required.');
+		}
+		const state = await createOAuthState(`respondent:${form.slug}`, stateSecret);
+		const redirectUri = env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
+		const params = new URLSearchParams({
+			client_id: env.GOOGLE_CLIENT_ID,
+			redirect_uri: redirectUri,
+			response_type: 'code',
+			scope: 'openid email',
+			prompt: 'select_account',
+			state,
+		});
+		const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+		return secureRes(JSON.stringify({ success: true, url: authUrl, authUrl }), {
+			headers: { 'Content-Type': 'application/json' },
+		});
+	} catch (e) {
 		return secureRes(JSON.stringify({ success: false, error: e.message }), {
 			status: 500,
 			headers: { 'Content-Type': 'application/json' },
@@ -2330,6 +2649,133 @@ async function handleGoogleOAuthCallback(url, env, secureRes, request) {
 
 	try {
 		const redirectUri = env.GOOGLE_REDIRECT_URI || `${url.origin}/api/storage/google/callback`;
+		const stateSecret = env.JWT_SECRET || env.DRIVE_ENCRYPTION_KEY;
+		const maybeState = stateSecret ? await verifyOAuthState(state, stateSecret) : null;
+
+		// Check if this callback is for Google Account password reset
+		if (maybeState && typeof maybeState.userId === 'string' && maybeState.userId.startsWith('pwreset:')) {
+			const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({
+					code,
+					client_id: env.GOOGLE_CLIENT_ID,
+					client_secret: env.GOOGLE_CLIENT_SECRET,
+					redirect_uri: redirectUri,
+					grant_type: 'authorization_code',
+				}).toString(),
+			});
+			if (!tokenRes.ok) {
+				throw new Error('Failed to verify Google account.');
+			}
+			const tokenData = await tokenRes.json();
+			const infoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+				headers: { Authorization: `Bearer ${tokenData.access_token}` },
+			});
+			if (!infoRes.ok) {
+				throw new Error('Failed to fetch Google email.');
+			}
+			const info = await infoRes.json();
+			const email = (info.email || '').trim().toLowerCase();
+			if (!email) {
+				throw new Error('No email returned from Google.');
+			}
+
+			const user = await env.DB.prepare(
+				`SELECT id, username, email FROM admin_users WHERE status = 'active' AND (normalized_email = ? OR email = ? COLLATE NOCASE)`,
+			).bind(email, email).first();
+
+			if (!user) {
+				return new Response(
+					`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:40px;text-align:center;background:#09090b;color:#fafafa;">
+						<h2 style="color:#ef4444;">Account Not Found</h2>
+						<p>No active KumoFumi account uses <strong>${escapeHtml(email)}</strong>.</p>
+						<script>
+							if (window.opener) {
+								window.opener.postMessage({ type: 'GOOGLE_PASSWORD_RESET_ERROR', error: 'No active account found with that Google email.' }, '*');
+								setTimeout(() => window.close(), 1200);
+							}
+						</script>
+					</body></html>`,
+					{ status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+				);
+			}
+
+			const rawTokenBytes = new Uint8Array(32);
+			crypto.getRandomValues(rawTokenBytes);
+			const rawToken = Array.from(rawTokenBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+			const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawToken));
+			const tokenHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+			const now = Date.now();
+			const expiresAt = now + 15 * 60 * 1000; // 15 min
+			await env.DB.prepare('UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL').bind(now, user.id).run();
+			await env.DB.prepare(
+				'INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+			).bind(crypto.randomUUID(), user.id, tokenHash, expiresAt, now).run();
+
+			return new Response(
+				`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:40px;text-align:center;background:#09090b;color:#fafafa;">
+					<h2 style="color:#10b981;">Verified!</h2>
+					<p>Returning you to set a new password for <strong>${escapeHtml(user.username)}</strong>...</p>
+					<script>
+						if (window.opener) {
+							window.opener.postMessage({ type: 'GOOGLE_PASSWORD_RESET_VERIFIED', token: ${JSON.stringify(rawToken)}, email: ${JSON.stringify(email)} }, '*');
+							setTimeout(() => window.close(), 600);
+						} else {
+							window.location.href = '/index.html?mode=reset-password&token=${encodeURIComponent(rawToken)}';
+						}
+					</script>
+				</body></html>`,
+				{ headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+			);
+		}
+
+		// Check if this callback is for public respondent Google Account verification
+		if (maybeState && typeof maybeState.userId === 'string' && maybeState.userId.startsWith('respondent:')) {
+			const formSlug = maybeState.userId.slice('respondent:'.length);
+			const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({
+					code,
+					client_id: env.GOOGLE_CLIENT_ID,
+					client_secret: env.GOOGLE_CLIENT_SECRET,
+					redirect_uri: redirectUri,
+					grant_type: 'authorization_code',
+				}).toString(),
+			});
+			if (!tokenRes.ok) {
+				throw new Error('Failed to verify Google account.');
+			}
+			const tokenData = await tokenRes.json();
+			const infoRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+				headers: { Authorization: `Bearer ${tokenData.access_token}` },
+			});
+			if (!infoRes.ok) {
+				throw new Error('Failed to fetch Google email.');
+			}
+			const info = await infoRes.json();
+			const email = (info.email || '').trim().toLowerCase();
+			if (!email) {
+				throw new Error('No email returned from Google.');
+			}
+			const rToken = await signToken({ role: 'respondent', email, slug: formSlug }, getJwtSecret(env));
+			return new Response(
+				`<!DOCTYPE html><html><body style="font-family:sans-serif;padding:40px;text-align:center;background:#09090b;color:#fafafa;">
+					<h2 style="color:#10b981;">Verified!</h2>
+					<p>Signed in as <strong>${escapeHtml(email)}</strong></p>
+					<script>
+						if (window.opener) {
+							window.opener.postMessage({ type: 'RESPONDENT_GOOGLE_VERIFIED', token: ${JSON.stringify(rToken)}, email: ${JSON.stringify(email)}, slug: ${JSON.stringify(formSlug)} }, '*');
+							setTimeout(() => window.close(), 600);
+						}
+					</script>
+				</body></html>`,
+				{ headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+			);
+		}
+
 		const { userId, accessToken, refreshToken, googleEmail } = await exchangeOAuthCode(code, state, env, redirectUri);
 		const masterKey = env.DRIVE_ENCRYPTION_KEY || env.JWT_SECRET;
 		const encryptedRefresh = await encryptToken(refreshToken, masterKey);
@@ -2343,21 +2789,35 @@ async function handleGoogleOAuthCallback(url, env, secureRes, request) {
 		}
 
 		const now = Date.now();
-		await env.DB.prepare(`
-			UPDATE admin_users
-			SET storage_provider = 'google_drive',
-				drive_status = 'connected',
-				drive_refresh_token_encrypted = ?,
-				drive_root_folder_id = ?,
-				drive_email = ?,
-				drive_connected_at = ?,
-				drive_error_message = NULL,
-				updated_at = ?
-			WHERE id = ?
-		`).bind(encryptedRefresh, rootId, googleEmail, now, now, userId).run();
+		if (userId === 'superadmin') {
+			if (env.LIMITER) {
+				await env.LIMITER.put('superadmin_drive_config', JSON.stringify({
+					drive_status: 'connected',
+					drive_refresh_token_encrypted: encryptedRefresh,
+					drive_root_folder_id: rootId,
+					drive_email: googleEmail,
+					drive_connected_at: now,
+					drive_error_message: null,
+				}));
+				await env.LIMITER.delete('drive_access_token:superadmin');
+			}
+		} else {
+			await env.DB.prepare(`
+				UPDATE admin_users
+				SET storage_provider = 'google_drive',
+					drive_status = 'connected',
+					drive_refresh_token_encrypted = ?,
+					drive_root_folder_id = ?,
+					drive_email = ?,
+					drive_connected_at = ?,
+					drive_error_message = NULL,
+					updated_at = ?
+				WHERE id = ?
+			`).bind(encryptedRefresh, rootId, googleEmail, now, now, userId).run();
 
-		if (env.LIMITER) {
-			await env.LIMITER.delete(`drive_access_token:${userId}`);
+			if (env.LIMITER) {
+				await env.LIMITER.delete(`drive_access_token:${userId}`);
+			}
 		}
 
 		return new Response(
@@ -2391,6 +2851,15 @@ async function handleGoogleOAuthCallback(url, env, secureRes, request) {
 
 async function handleGoogleDisconnect(user, env, secureRes) {
 	try {
+		if (user?.id === 'superadmin' || isSuperAdmin(user)) {
+			if (env.LIMITER) {
+				await env.LIMITER.delete('superadmin_drive_config');
+				await env.LIMITER.delete('drive_access_token:superadmin');
+			}
+			return secureRes(JSON.stringify({ success: true, message: 'Google Drive disconnected.' }), {
+				headers: { 'Content-Type': 'application/json' },
+			});
+		}
 		const now = Date.now();
 		await env.DB.prepare(`
 			UPDATE admin_users
@@ -2421,15 +2890,30 @@ async function handleGoogleDisconnect(user, env, secureRes) {
 }
 
 async function getStorageStatus(user, env, secureRes) {
+	const storageProvider = user.storage_provider || 'none';
+	const driveStatus = user.drive_status || 'not_connected';
+	const driveEmail = user.drive_email || null;
+	const driveConnectedAt = user.drive_connected_at || null;
+	const driveErrorMessage = user.drive_error_message || null;
+	const cloudinaryAllowed = isCloudinaryAllowed(user);
+
 	return secureRes(
 		JSON.stringify({
 			success: true,
-			storage_provider: user.storage_provider || 'none',
-			drive_status: user.drive_status || 'not_connected',
-			drive_email: user.drive_email || null,
-			drive_connected_at: user.drive_connected_at || null,
-			drive_error_message: user.drive_error_message || null,
-			cloudinary_allowed: isCloudinaryAllowed(user),
+			storage_provider: storageProvider,
+			storageProvider,
+			drive_status: driveStatus,
+			drive_email: driveEmail,
+			drive_connected_at: driveConnectedAt,
+			drive_error_message: driveErrorMessage,
+			drive: {
+				status: driveStatus,
+				email: driveEmail,
+				connectedAt: driveConnectedAt,
+				errorMessage: driveErrorMessage,
+			},
+			cloudinary_allowed: cloudinaryAllowed,
+			cloudinaryAllowed,
 			role: user.role,
 		}),
 		{ headers: { 'Content-Type': 'application/json' } },
@@ -2539,7 +3023,16 @@ async function handleCreatorAssetUpload(user, request, env, secureRes) {
 	if (user.storage_provider === 'google_drive' && user.drive_refresh_token_encrypted) {
 		try {
 			const accessToken = await getValidDriveAccessToken(user, env);
-			const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, formId);
+			let formName = null;
+			if (formId && formId !== 'general') {
+				try {
+					const fRow = await env.DB.prepare('SELECT name FROM forms WHERE id = ? OR slug = ?').bind(formId, formId).first();
+					if (fRow?.name) formName = fRow.name;
+				} catch (_) {
+					// Fallback to formId folder label
+				}
+			}
+			const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, formId, formName, env);
 			const driveRes = await uploadFileToDrive(accessToken, assetsFolderId, filename, mimeType, fileBytes);
 
 			const assetId = crypto.randomUUID();
@@ -2588,7 +3081,7 @@ async function handlePublicFormUpload(slug, request, env, secureRes) {
 		});
 	}
 
-	const form = await env.DB.prepare('SELECT id, status, created_by FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
+	const form = await env.DB.prepare('SELECT id, name, status, created_by FROM forms WHERE slug = ? OR id = ?').bind(slug, slug).first();
 	if (!form) {
 		return secureRes(JSON.stringify({ error: 'Form not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
 	}
@@ -2671,8 +3164,8 @@ async function handlePublicFormUpload(slug, request, env, secureRes) {
 	if (ownerUser && ownerUser.storage_provider === 'google_drive' && ownerUser.drive_refresh_token_encrypted) {
 		try {
 			const accessToken = await getValidDriveAccessToken(ownerUser, env);
-			const { attachmentsFolderId } = await ensureFormDriveFolders(accessToken, ownerUser, form.id);
-			const driveRes = await uploadFileToDrive(accessToken, attachmentsFolderId, filename, mimeType, fileBytes);
+			const { responsesFolderId } = await ensureFormDriveFolders(accessToken, ownerUser, form.id, form.name, env);
+			const driveRes = await uploadFileToDrive(accessToken, responsesFolderId, filename, mimeType, fileBytes);
 
 			await env.DB.prepare(`
 				INSERT INTO form_assets (
@@ -2791,7 +3284,7 @@ async function handleMigrateLegacyAssets(user, request, env, secureRes) {
 	}
 
 	const accessToken = await getValidDriveAccessToken(user, env);
-	const forms = await env.DB.prepare('SELECT id, design, config FROM forms WHERE created_by = ?').bind(user.username).all();
+	const forms = await env.DB.prepare('SELECT id, name, design, config FROM forms WHERE created_by = ?').bind(user.username).all();
 
 	let migratedCount = 0;
 
@@ -2803,7 +3296,7 @@ async function handleMigrateLegacyAssets(user, request, env, secureRes) {
 		try { design = JSON.parse(f.design || '{}'); } catch (_) {}
 		try { config = JSON.parse(f.config || '[]'); } catch (_) {}
 
-		const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, f.id);
+		const { assetsFolderId } = await ensureFormDriveFolders(accessToken, user, f.id, f.name, env);
 
 		async function migrateUrl(url, assetType) {
 			if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) return url;
@@ -3049,7 +3542,7 @@ async function submitResponse(slug, request, env, secureRes) {
 			const hashBuf = await crypto.subtle.digest('SHA-256', enc.encode(contentStr));
 			contentHash = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 
-			driveFileId = await saveResponsePayloadToDrive(accessToken, ownerUser, form.id, now, body);
+			driveFileId = await saveResponsePayloadToDrive(accessToken, ownerUser, form.id, now, body, [], form.name || null, env);
 		} catch (driveErr) {
 			console.error('[DRIVE_SUBMISSION_ERROR]', driveErr.code || driveErr.message);
 			return secureRes(
@@ -3068,47 +3561,46 @@ async function submitResponse(slug, request, env, secureRes) {
 	const isMultipleAllowed = design.allowMultipleResponses !== false;
 
 	if (!isMultipleAllowed) {
-		// Strict Single Response Enforcement (KV + IP + Fingerprint)
-		if (env.LIMITER) {
-			const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-			const fingerprint = request.headers.get('X-Device-Fingerprint');
-
-			const hasSubmittedIP = await env.LIMITER.get(`submitted:${slug}:${ip}`);
-			let hasSubmittedFP = false;
-			if (fingerprint) {
-				hasSubmittedFP = await env.LIMITER.get(`submitted:${slug}:fp:${fingerprint}`);
-			}
-
-			if (hasSubmittedIP || hasSubmittedFP) {
-				return secureRes(JSON.stringify({ error: 'You have already submitted this form.' }), {
-					status: 403,
+		const protectionMode = design.multipleResponseProtection || 'standard';
+		let identifier = '';
+		if (protectionMode === 'google') {
+			const rToken = request.headers.get('X-Respondent-Google-Token') || body?._google_token || '';
+			if (!rToken || !env.JWT_SECRET) {
+				return secureRes(JSON.stringify({ error: 'GOOGLE_VERIFICATION_REQUIRED', message: 'Please verify your Google account before submitting this form.' }), {
+					status: 401,
 					headers: { 'Content-Type': 'application/json' },
 				});
 			}
-		}
-
-		const protectionMode = design.multipleResponseProtection || 'standard';
-		if (protectionMode === 'strong') {
-			return secureRes(JSON.stringify({ error: 'Strong protection mode is coming soon and is not currently accepting submissions.' }), {
-				status: 400,
-				headers: { 'Content-Type': 'application/json' },
-			});
-		}
-
-		let identifier = '';
-		if (protectionMode === 'ip') {
-			let rawIp = request.headers.get('cf-connecting-ip');
-			if (!rawIp) {
-				rawIp = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+			const verified = await verifyToken(rToken, env.JWT_SECRET);
+			if (!verified || verified.role !== 'respondent' || !verified.email || (verified.slug !== form.slug && verified.slug !== slug)) {
+				return secureRes(JSON.stringify({ error: 'GOOGLE_VERIFICATION_REQUIRED', message: 'Invalid or expired Google verification. Please verify again.' }), {
+					status: 401,
+					headers: { 'Content-Type': 'application/json' },
+				});
 			}
-			if (!rawIp) {
-				return secureRes(JSON.stringify({ error: 'Client IP could not be determined.' }), {
+			identifier = String(verified.email).trim().toLowerCase();
+		} else if (protectionMode === 'unique_field') {
+			let parsedFields = [];
+			try {
+				parsedFields = Array.isArray(form.config) ? form.config : JSON.parse(form.config || '[]');
+			} catch (_) {
+				parsedFields = [];
+			}
+			const uniqueFieldId = design.uniqueFieldId;
+			const targetField = parsedFields.find((f) => f.id === uniqueFieldId);
+			const rawVal = targetField
+				? (body?.[targetField.label] ?? body?.[targetField.id] ?? '')
+				: (body?.[uniqueFieldId] ?? '');
+			identifier = String(rawVal || '').trim().toLowerCase();
+			if (!identifier) {
+				const fieldName = targetField?.label || 'required unique field';
+				return secureRes(JSON.stringify({ error: `Please fill in "${fieldName}" to verify uniqueness.` }), {
 					status: 400,
 					headers: { 'Content-Type': 'application/json' },
 				});
 			}
-			identifier = normalizeIp(rawIp);
 		} else {
+			// Standard browser-based check (does NOT block shared campus/office Wi-Fi IPs)
 			const rawBid = request.headers.get('X-Browser-Identifier') || request.headers.get('X-Device-Fingerprint') || browserIdFromBody || '';
 			identifier = (typeof rawBid === 'string' ? rawBid : '').trim();
 			if (!identifier) {
@@ -3119,7 +3611,10 @@ async function submitResponse(slug, request, env, secureRes) {
 			}
 		}
 
-		const secret = env.RESPONSE_IDENTITY_SECRET || env.JWT_SECRET || 'zeon_default_response_identity_secret_key';
+		const secret = env.RESPONSE_IDENTITY_SECRET || env.JWT_SECRET;
+		if (!secret) {
+			throw new Error('Server misconfiguration: RESPONSE_IDENTITY_SECRET or JWT_SECRET is required.');
+		}
 		const identityHash = await computeIdentityHash(secret, form.id, protectionMode, identifier);
 
 		const existingIdentity = await env.DB.prepare(
@@ -3129,10 +3624,15 @@ async function submitResponse(slug, request, env, secureRes) {
 			.first();
 
 		if (existingIdentity) {
+			const dupMsg = protectionMode === 'google'
+				? 'A response has already been submitted with this Google account.'
+				: protectionMode === 'unique_field'
+					? 'A response has already been submitted with this value.'
+					: 'A response has already been submitted using this browser.';
 			return secureRes(
 				JSON.stringify({
 					error: 'ALREADY_SUBMITTED',
-					message: 'A response has already been submitted using this browser or network.',
+					message: dupMsg,
 				}),
 				{
 					status: 409,

@@ -84,7 +84,7 @@ wrangler secret put TURNSTILE_SECRET
 
 ## 🗄️ Role-Based Storage Architecture
 
-Zeon Forms enforces strict server-side storage access control to ensure free/public-signup users never consume platform Cloudinary resources.
+KumoFumi enforces strict server-side storage access control to ensure free/public-signup users never consume platform Cloudinary resources.
 
 ### **Storage Policy Matrix**
 
@@ -105,7 +105,7 @@ Zeon Forms enforces strict server-side storage access control to ensure free/pub
 ### **Google OAuth 2.0 Setup Guide**
 
 1. Go to the [Google Cloud Console](https://console.cloud.google.com/).
-2. Create or select a Project (e.g. `Zeon Forms`).
+2. Create or select a Project (e.g. `KumoFumi`).
 3. Navigate to **APIs & Services** > **Enabled APIs & Services** and enable the **Google Drive API**.
 4. Go to **APIs & Services** > **OAuth consent screen**:
    - Choose **External** user type.

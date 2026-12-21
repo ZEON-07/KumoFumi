@@ -610,71 +610,50 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  if (forgotPasswordForm) {
-    forgotPasswordForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const identifier = forgotPasswordIdentifier ? forgotPasswordIdentifier.value.trim() : "";
-
-      if (!identifier) {
-        if (forgotPasswordIdentifier) forgotPasswordIdentifier.classList.add("input-error");
-        if (forgotPasswordError) {
-          forgotPasswordError.textContent = "Please enter your username or email address.";
-          forgotPasswordError.classList.add("visible");
-        }
-        return;
+  const googlePasswordResetBtn = document.getElementById("googlePasswordResetBtn");
+  if (googlePasswordResetBtn) {
+    googlePasswordResetBtn.addEventListener("click", async () => {
+      if (forgotPasswordAlert) {
+        forgotPasswordAlert.style.display = "none";
+        forgotPasswordAlert.textContent = "";
       }
-
-      if (forgotPasswordSubmitBtn) {
-        forgotPasswordSubmitBtn.disabled = true;
-        forgotPasswordSubmitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Sending Link...';
-      }
-
+      googlePasswordResetBtn.disabled = true;
+      googlePasswordResetBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Opening Google...';
       try {
-        const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ identifier }),
-        });
-
+        const res = await fetch(`${API_BASE}/api/auth/forgot-password/google`);
         const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-          const errorMsg = data.error || data.message || "Failed to send reset link. Please try again.";
-          showFormAlert(forgotPasswordAlert, errorMsg, "error");
+        const authUrl = data.authUrl || data.url;
+        if (!res.ok || !authUrl) {
+          showFormAlert(forgotPasswordAlert, data.error || "Could not start Google verification.", "error");
           return;
         }
-
-        showFormAlert(
-          forgotPasswordAlert,
-          data.message || "If an account exists with that username or email, a reset link has been sent.",
-          "success"
-        );
-
-        if (forgotPasswordSubmitBtn) {
-          forgotPasswordSubmitBtn.style.display = "none";
-        }
-
-        // In dev mode with simulated email, also log or notify
-        if (data.devResetUrl) {
-          console.log("[DEV] Password reset URL:", data.devResetUrl);
-        }
-
-        setTimeout(() => {
-          closeForgotModal();
-          if (forgotPasswordSubmitBtn) forgotPasswordSubmitBtn.style.display = "";
-        }, 4000);
-
+        const w = 520, h = 640;
+        const left = window.screen.width / 2 - w / 2;
+        const top = window.screen.height / 2 - h / 2;
+        window.open(authUrl, "GooglePasswordReset", `width=${w},height=${h},top=${top},left=${left}`);
       } catch (err) {
-        console.error("Forgot password error:", err);
-        showFormAlert(forgotPasswordAlert, "Network error. Please check your connection and try again.", "error");
+        showFormAlert(forgotPasswordAlert, "Network error. Please try again.", "error");
       } finally {
-        if (forgotPasswordSubmitBtn) {
-          forgotPasswordSubmitBtn.disabled = false;
-          forgotPasswordSubmitBtn.innerHTML = "Send Reset Link";
-        }
+        googlePasswordResetBtn.disabled = false;
+        googlePasswordResetBtn.innerHTML = '<i class="fa-brands fa-google"></i> Continue with Google';
       }
     });
   }
+
+  window.addEventListener("message", (e) => {
+    if (e.data?.type === "GOOGLE_PASSWORD_RESET_VERIFIED" && e.data?.token) {
+      closeForgotModal();
+      if (resetPasswordToken) resetPasswordToken.value = e.data.token;
+      if (resetPasswordModal) {
+        resetPasswordModal.classList.add("show");
+        setTimeout(() => {
+          if (newResetPassword) newResetPassword.focus();
+        }, 150);
+      }
+    } else if (e.data?.type === "GOOGLE_PASSWORD_RESET_ERROR") {
+      showFormAlert(forgotPasswordAlert, e.data.error || "No account found with that Google email.", "error");
+    }
+  });
 
   /* =========================================
      RESET PASSWORD SUBMISSION

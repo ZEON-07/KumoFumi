@@ -14,7 +14,7 @@
     "r2:create": "wrangler r2 bucket create custom-forms-images -c wrangler.toml",
     "secret:set": "wrangler secret put ADMIN_PASSWORD -c wrangler.toml --env production",
     "tail": "wrangler tail -c wrangler.toml --env production",
-    "test": "node --test test/storage_policy.spec.js"
+    "test": "node --test test/*.spec.js"
   },
   "devDependencies": {
     "wrangler": "^4.110.0"

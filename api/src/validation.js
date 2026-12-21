@@ -43,7 +43,8 @@ export const formDesignSchema = z.object({
     logoLight: z.string().nullable().or(z.literal("")).optional().transform(val => val || null),
     logoDark: z.string().nullable().or(z.literal("")).optional().transform(val => val || null),
     allowMultipleResponses: z.boolean().optional(),
-    multipleResponseProtection: z.enum(["standard", "ip", "strong"]).optional(),
+    multipleResponseProtection: z.enum(["standard", "unique_field", "google"]).optional(),
+    uniqueFieldId: z.string().nullable().optional(),
     webTitle: z.string().optional(),
     cloudinary: z.object({
         cloudName: z.string().optional().or(z.literal("")),
@@ -57,10 +58,12 @@ export const formDesignSchema = z.object({
 
 export const saveFormSchema = z.object({
     title: z.string().optional(), // Defaults to "Untitled Form" in backend
+    slug: z.string().max(60).nullable().optional(),
     description: z.string().optional(),
     fields: z.array(formFieldSchema).default([]),
     design: formDesignSchema.optional(),
-    multipleResponseProtection: z.enum(["standard", "ip", "strong"]).optional(),
+    multipleResponseProtection: z.enum(["standard", "unique_field", "google"]).optional(),
+    uniqueFieldId: z.string().nullable().optional(),
     responseLimit: z.preprocess((val) => (val ? parseInt(val, 10) : undefined), z.number().optional()),
     allowMultipleResponses: z.boolean().optional(),
     closingDate: z.string().nullable().optional(),

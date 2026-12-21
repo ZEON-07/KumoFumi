@@ -171,6 +171,7 @@ function createMockKV() {
 // Test Suite Setup
 describe('Role-Based Storage Policy for Zeon Forms', () => {
 	const ADMIN_PASSWORD = 'super-secret-admin-pass-key-32chars!';
+	const JWT_SECRET = 'super-secret-jwt-signing-key-32chars!';
 	const DRIVE_ENCRYPTION_KEY = 'master-drive-encrypt-secret-32ch';
 	const CLOUDINARY_API_SECRET = 'cloudinary-secret-12345';
 	const CLOUDINARY_API_KEY = 'cloudinary-key-67890';
@@ -337,17 +338,18 @@ describe('Role-Based Storage Policy for Zeon Forms', () => {
 		});
 
 		// Mint JWT tokens
-		superadminToken = await signToken({ role: 'superadmin', username: 'superadmin' }, ADMIN_PASSWORD);
-		assignedAdminToken = await signToken({ role: 'admin', uid: 2, username: 'assigned_admin' }, ADMIN_PASSWORD);
-		unassignedAdminToken = await signToken({ role: 'admin', uid: 3, username: 'unassigned_admin' }, ADMIN_PASSWORD);
-		freeUserToken = await signToken({ role: 'user', uid: 4, username: 'free_no_drive' }, ADMIN_PASSWORD);
-		freeUserWithDriveToken = await signToken({ role: 'user', uid: 5, username: 'free_with_drive' }, ADMIN_PASSWORD);
-		userBToken = await signToken({ role: 'user', uid: 6, username: 'user_b' }, ADMIN_PASSWORD);
+		superadminToken = await signToken({ role: 'superadmin', username: 'superadmin' }, JWT_SECRET);
+		assignedAdminToken = await signToken({ role: 'admin', uid: 2, username: 'assigned_admin' }, JWT_SECRET);
+		unassignedAdminToken = await signToken({ role: 'admin', uid: 3, username: 'unassigned_admin' }, JWT_SECRET);
+		freeUserToken = await signToken({ role: 'user', uid: 4, username: 'free_no_drive' }, JWT_SECRET);
+		freeUserWithDriveToken = await signToken({ role: 'user', uid: 5, username: 'free_with_drive' }, JWT_SECRET);
+		userBToken = await signToken({ role: 'user', uid: 6, username: 'user_b' }, JWT_SECRET);
 
 		env = {
 			DB: db,
 			LIMITER: createMockKV(),
 			ADMIN_PASSWORD,
+			JWT_SECRET,
 			DRIVE_ENCRYPTION_KEY,
 			CLOUDINARY_API_SECRET,
 			CLOUDINARY_API_KEY,
@@ -677,6 +679,7 @@ describe('Role-Based Storage Policy for Zeon Forms', () => {
 		assert.equal(text.includes(CLOUDINARY_API_SECRET), false);
 		assert.equal(text.includes(DRIVE_ENCRYPTION_KEY), false);
 		assert.equal(text.includes(ADMIN_PASSWORD), false);
+		assert.equal(text.includes(JWT_SECRET), false);
 	});
 
 	// Test 13: A failed retry does not create duplicate responses (Idempotency)

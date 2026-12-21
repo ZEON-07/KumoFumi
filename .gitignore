@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+**/node_modules/
 .pnp
 .pnp.js
 
@@ -9,6 +10,11 @@ dist/
 # Cloudflare local state & databases
 .wrangler/
 **/.wrangler/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+api/wrangler.toml.local
 
 # Environment & Secrets (NEVER push secrets to production)
 .dev.vars
@@ -31,6 +37,8 @@ pnpm-debug.log*
 
 # Temporary files & caches
 *.tmp
+*.bak
+*.orig
 .cache/
 .temp/
 .eslintcache

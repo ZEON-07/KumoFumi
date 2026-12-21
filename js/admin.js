@@ -95,24 +95,42 @@ export function makeRichEditable(el, onChange) {
   return el;
 }
 
-export function attachFormatKeyboardShortcuts(inputEl) {
-  if (!inputEl) return;
+export function attachFormatKeyboardShortcuts(inputEl, onAfterFormat = null) {
+  if (!inputEl || inputEl.dataset.formatShortcutsBound === "true") return;
+  inputEl.dataset.formatShortcutsBound = "true";
+
   inputEl.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
-      const key = e.key.toLowerCase();
-      if (key === "b") {
-        e.preventDefault();
-        document.execCommand("bold", false, null);
-        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      } else if (key === "i") {
-        e.preventDefault();
-        document.execCommand("italic", false, null);
-        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      } else if (key === "u") {
-        e.preventDefault();
-        document.execCommand("underline", false, null);
-        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-      }
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) return;
+
+    const key = (e.key || "").toLowerCase();
+    let command = null;
+
+    if (!e.shiftKey) {
+      if (key === "b") command = "bold";
+      else if (key === "i") command = "italic";
+      else if (key === "u") command = "underline";
+    } else {
+      // Avoid overriding browser hard-reload (Ctrl+Shift+R)
+      if (key === "l") command = "justifyLeft";
+      else if (key === "e") command = "justifyCenter";
+    }
+
+    if (!command) return;
+
+    // Prevent browser default & duplicate handlers from glitching
+    e.preventDefault();
+    e.stopPropagation();
+
+    try {
+      document.execCommand(command, false, null);
+    } catch (_) {
+      return;
+    }
+
+    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    if (typeof onAfterFormat === "function") {
+      onAfterFormat();
     }
   });
 }
@@ -120,7 +138,10 @@ export function attachFormatKeyboardShortcuts(inputEl) {
 export function setupRichTextToolbar(toolbarEl, editableEl, onUpdate) {
   if (!toolbarEl || !editableEl) return;
   makeRichEditable(editableEl);
-  attachFormatKeyboardShortcuts(editableEl);
+  attachFormatKeyboardShortcuts(editableEl, () => {
+    updateActiveState();
+    if (onUpdate) onUpdate();
+  });
 
   const buttons = toolbarEl.querySelectorAll(".format-btn");
 
@@ -938,21 +959,62 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   updateProtectionVisibility();
 
-  // Sync multiple response protection
-  function setProtectionRadio(mode) {
-    const targetMode = mode === "ip" ? "ip" : "standard";
-    const std = document.getElementById("protectionStandard");
-    const ip = document.getElementById("protectionIp");
-    if (targetMode === "ip") {
-      if (ip) ip.checked = true;
-    } else {
-      if (std) std.checked = true;
+  function populateUniqueFieldSelect() {
+    const sel = document.getElementById("uniqueFieldSelect");
+    if (!sel) return;
+    const eligible = (currentFields || []).filter((f) =>
+      ["text", "email", "tel", "number"].includes(f.type)
+    );
+    const savedId = currentDesign.uniqueFieldId || "";
+    sel.innerHTML = `<option value="">Select a field...</option>` +
+      eligible.map((f) => {
+        const cleanLabel = String(f.label || f.id).replace(/<[^>]+>/g, "").trim() || f.id;
+        return `<option value="${escapeHtml(f.id)}">${escapeHtml(cleanLabel)} (${f.type})</option>`;
+      }).join("");
+    if (eligible.some((f) => f.id === savedId)) {
+      sel.value = savedId;
     }
   }
 
+  function updateUniqueFieldVisibility(mode) {
+    const wrap = document.getElementById("uniqueFieldSelectorWrap");
+    if (!wrap) return;
+    if (mode === "unique_field") {
+      populateUniqueFieldSelect();
+      wrap.style.display = "block";
+    } else {
+      wrap.style.display = "none";
+    }
+  }
+
+  const uniqueFieldSelectEl = document.getElementById("uniqueFieldSelect");
+  if (uniqueFieldSelectEl) {
+    uniqueFieldSelectEl.addEventListener("change", () => {
+      currentDesign.uniqueFieldId = uniqueFieldSelectEl.value || null;
+    });
+  }
+
+  // Sync multiple response protection
+  function setProtectionRadio(mode) {
+    const targetMode = mode === "unique_field" || mode === "google" ? mode : "standard";
+    const std = document.getElementById("protectionStandard");
+    const uf = document.getElementById("protectionUniqueField");
+    const gg = document.getElementById("protectionGoogle");
+    if (targetMode === "unique_field") {
+      if (uf) uf.checked = true;
+    } else if (targetMode === "google") {
+      if (gg) gg.checked = true;
+    } else {
+      if (std) std.checked = true;
+    }
+    updateUniqueFieldVisibility(targetMode);
+  }
+
   function getSelectedProtectionRadio() {
-    const ip = document.getElementById("protectionIp");
-    if (ip && ip.checked) return "ip";
+    const uf = document.getElementById("protectionUniqueField");
+    if (uf && uf.checked) return "unique_field";
+    const gg = document.getElementById("protectionGoogle");
+    if (gg && gg.checked) return "google";
     return "standard";
   }
 
@@ -961,11 +1023,8 @@ document.addEventListener("DOMContentLoaded", () => {
   );
   protectionRadios.forEach((radio) => {
     radio.addEventListener("change", (e) => {
-      if (e.target.value === "strong") {
-        setProtectionRadio(currentDesign.multipleResponseProtection || "standard");
-        return;
-      }
       currentDesign.multipleResponseProtection = e.target.value;
+      updateUniqueFieldVisibility(e.target.value);
     });
   });
 
@@ -1129,6 +1188,13 @@ document.addEventListener("DOMContentLoaded", () => {
     if (tab) tab.classList.add("active");
     if (pane) pane.classList.add("active");
 
+    // Always start each tab cleanly at the top so headers aren't clipped
+    const mainEl = document.querySelector(".main-content");
+    if (mainEl) mainEl.scrollTop = 0;
+    const tabContentEl = document.querySelector(".tab-content");
+    if (tabContentEl) tabContentEl.scrollTop = 0;
+    window.scrollTo(0, 0);
+
     // Contextual visibility
     if (tabId === "library") {
       hideFormTabs();
@@ -1137,6 +1203,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // Load team tab data when switched to
     if (tabId === "team" && isSuperAdmin) {
       loadAdminUsers();
+    }
+
+    // Load account dashboard storage breakdown
+    if (tabId === "account") {
+      loadAccountDashboard();
     }
 
     const addFormBtn = document.getElementById("addFormBtn");
@@ -1152,25 +1223,73 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   window.switchTab = switchTab;
 
+  let currentLibraryOwnerFilter = "__self__";
+
+  function populateLibraryOwnerFilter() {
+    const sel = document.getElementById("libraryOwnerFilter");
+    if (!sel || !isSuperAdmin) return;
+    sel.style.display = "inline-block";
+
+    const owners = new Set();
+    backendForms.forEach((f) => {
+      const owner = (f.created_by || "").trim();
+      if (owner && owner.toLowerCase() !== "super admin" && owner.toLowerCase() !== "superadmin") {
+        owners.add(owner);
+      }
+    });
+
+    const prev = currentLibraryOwnerFilter;
+    sel.innerHTML = `<option value="__self__">My Forms (Super Admin)</option><option value="__all__">All Users</option>` +
+      Array.from(owners).sort().map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("");
+
+    if (Array.from(sel.options).some((opt) => opt.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = "__self__";
+      currentLibraryOwnerFilter = "__self__";
+    }
+  }
+
+  const libraryOwnerFilterEl = document.getElementById("libraryOwnerFilter");
+  if (libraryOwnerFilterEl) {
+    libraryOwnerFilterEl.addEventListener("change", () => {
+      currentLibraryOwnerFilter = libraryOwnerFilterEl.value;
+      renderLibrary();
+    });
+  }
+
   function renderLibrary() {
     if (!libraryContainer) return;
     libraryContainer.innerHTML = "";
 
-    if (backendForms.length === 0) {
+    let visibleForms = backendForms;
+    if (isSuperAdmin) {
+      populateLibraryOwnerFilter();
+      if (currentLibraryOwnerFilter === "__self__") {
+        visibleForms = backendForms.filter((f) => {
+          const c = (f.created_by || "superadmin").trim().toLowerCase();
+          return c === "superadmin" || c === "super admin" || c === "";
+        });
+      } else if (currentLibraryOwnerFilter !== "__all__") {
+        visibleForms = backendForms.filter((f) => (f.created_by || "") === currentLibraryOwnerFilter);
+      }
+    }
+
+    if (visibleForms.length === 0) {
       selectedFormSlugs.clear();
       updateFormsBulkToolbar();
       libraryContainer.innerHTML =
-        '<p class="text-secondary" style="grid-column: 1/-1; text-align:center; padding: 40px;">No forms found. Create your first one!</p>';
+        `<p class="text-secondary" style="grid-column: 1/-1; text-align:center; padding: 40px;">${isSuperAdmin && currentLibraryOwnerFilter === "__self__" ? "No Super Admin forms yet. Switch the filter to view other users' forms or create a new one." : "No forms found. Create your first one!"}</p>`;
       return;
     }
 
     // Clear any selections that no longer exist
-    const validSlugs = new Set(backendForms.map((f) => f.slug));
+    const validSlugs = new Set(visibleForms.map((f) => f.slug));
     selectedFormSlugs.forEach((slug) => {
       if (!validSlugs.has(slug)) selectedFormSlugs.delete(slug);
     });
 
-    backendForms.forEach((form) => {
+    visibleForms.forEach((form) => {
       const card = document.createElement("div");
       card.className = "target-card";
       card.dataset.id = form.id;
@@ -1202,14 +1321,67 @@ document.addEventListener("DOMContentLoaded", () => {
                     <button class="btn-card-secondary toggle-status-btn" data-id="${form.id}">
                         ${isOpen ? "Close" : "Open"}
                     </button>
+                    <button class="btn-card-secondary duplicate-form-btn" data-id="${form.id}" title="Duplicate form">Duplicate</button>
                     <button class="btn-card-secondary delete-form-btn" data-id="${form.id}" style="color: var(--danger)">Delete</button>
                     <a href="form.html?form=${safeSlug}" target="_blank" class="btn-card-secondary">View Live</a>
+                    <button class="btn-card-secondary copy-short-link-btn" data-slug="${safeSlug}" data-owner="${escapeHtml(form.created_by || 'admin')}" title="Copy short link">Copy Link</button>
                     <button class="btn-card-secondary view-responses-btn" data-slug="${form.slug}">
                         <i class="fa-solid fa-chart-simple"></i> Responses
                     </button>
                 </div>
             `;
       libraryContainer.appendChild(card);
+    });
+
+    // Copy short link listeners
+    document.querySelectorAll(".copy-short-link-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const slug = btn.dataset.slug;
+        if (!slug) return;
+        const rawOwner = (btn.dataset.owner || "admin").trim().toLowerCase();
+        const ownerSlug = rawOwner === "super admin" || rawOwner === "superadmin" || !rawOwner ? "admin" : rawOwner;
+        const base = (API_BASE || window.location.origin).replace(/\/+$/, "");
+        const shortUrl = `${base}/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(slug)}`;
+        try {
+          await navigator.clipboard.writeText(shortUrl);
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig; }, 1500);
+        } catch (_) {
+          prompt("Copy short form link:", shortUrl);
+        }
+      });
+    });
+
+    // Duplicate form listeners
+    document.querySelectorAll(".duplicate-form-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const formId = btn.dataset.id;
+        const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+        if (!token || !formId) return;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Copying...";
+        try {
+          const res = await axios.post(`${API_BASE}/api/forms/${encodeURIComponent(formId)}/duplicate`, {}, {
+            headers: { Authorization: `Bearer ${token}` },
+            validateStatus: () => true,
+          });
+          if (res.status >= 200 && res.status < 300) {
+            await loadFormsFromBackend();
+            if (typeof loadUserQuota === "function") loadUserQuota();
+          } else {
+            alert(res.data?.message || res.data?.error || "Failed to duplicate form.");
+          }
+        } catch (err) {
+          alert("Error duplicating form: " + err.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
     });
 
     // Checkbox selection listeners
@@ -1577,6 +1749,14 @@ document.addEventListener("DOMContentLoaded", () => {
     formMode = "edit";
     currentFormId = form.id;
     currentFormSlug = form.slug;
+    const slugEl = document.getElementById("customSlugInput");
+    if (slugEl) slugEl.value = form.slug || "";
+    const slugPrefixEl = document.getElementById("customSlugPrefix");
+    if (slugPrefixEl) {
+      const rawOwner = (form.created_by || (isSuperAdmin ? "admin" : (localStorage.getItem("adminUsername") || "user"))).trim().toLowerCase();
+      const ownerPath = rawOwner === "super admin" || rawOwner === "superadmin" ? "admin" : rawOwner;
+      slugPrefixEl.textContent = `/${ownerPath}/`;
+    }
     currentFields = form.config || form.fields || [];
     const resolvedDesc = form.description || form.design?.formDescription || "";
     currentDesign = {
@@ -2108,6 +2288,8 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  const collapsedSections = new Set();
+
   function renderFieldBuilder() {
     if (!fieldList) return;
     fieldList.innerHTML = "";
@@ -2115,20 +2297,29 @@ document.addEventListener("DOMContentLoaded", () => {
     const sectionBreaks = currentFields.filter((f) => f.type === "section_break");
     const hasSections = sectionBreaks.length > 0;
 
+    const bottomActions = document.getElementById("builderBottomActions");
+    if (bottomActions) {
+      bottomActions.style.display = currentFields.length === 0 ? "none" : "flex";
+    }
+
     if (!hasSections) {
       if (currentFields.length === 0) {
-        // Friendly empty state for single-page form
+        // Friendly empty state for single-page form (single action bar, no duplicate buttons)
         const emptyState = document.createElement("div");
         emptyState.className = "empty-state";
         emptyState.style.padding = "48px 20px";
         emptyState.innerHTML = `
-          <i class="fa-solid fa-clipboard-question empty-state-icon" style="font-size: 2.8rem; color: var(--primary); opacity: 0.6; margin-bottom: 12px; display: block;"></i>
+          <i class="fa-solid fa-clipboard-question empty-state-icon" style="font-size: 2.5rem; color: var(--primary); opacity: 0.7; margin-bottom: 12px; display: block;"></i>
           <h3 style="font-size: 1.15rem; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">No questions added yet</h3>
-          <p style="font-size: 0.9rem; color: var(--text-muted); max-width: 380px; margin: 0 auto 18px;">Get started by adding questions or dividing your form into multi-step sections.</p>
-          <div style="display: flex; justify-content: center; align-items: center;">
+          <p style="font-size: 0.9rem; color: var(--text-muted); max-width: 380px; margin: 0 auto 20px;">Start by adding your first question or organizing your form into sections.</p>
+          <div style="display: flex; justify-content: center; align-items: center; gap: 10px; flex-wrap: wrap;">
             <button type="button" class="btn btn-primary" id="emptyStateAddFieldBtn" style="display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 22px; font-size: 0.92rem; font-weight: 600; line-height: 1;">
               <i class="fa-solid fa-plus" style="font-size: 0.92rem; margin: 0; opacity: 1; line-height: 1;"></i>
               <span style="line-height: 1;">Add Question</span>
+            </button>
+            <button type="button" class="btn" id="emptyStateAddSectionBtn" style="display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 18px; font-size: 0.92rem; font-weight: 500; line-height: 1; border: 1px dashed var(--primary); color: var(--primary); background: rgba(8,145,178,0.08);">
+              <i class="fa-solid fa-layer-group" style="font-size: 0.88rem; margin: 0;"></i>
+              <span style="line-height: 1;">Add Section</span>
             </button>
           </div>
         `;
@@ -2139,6 +2330,13 @@ document.addEventListener("DOMContentLoaded", () => {
           emptyBtn.onclick = (e) => {
             e.stopPropagation();
             openSidebar(null);
+          };
+        }
+        const emptySectionBtn = emptyState.querySelector("#emptyStateAddSectionBtn");
+        if (emptySectionBtn && addSectionBtn) {
+          emptySectionBtn.onclick = (e) => {
+            e.stopPropagation();
+            addSectionBtn.click();
           };
         }
         return;
@@ -2156,13 +2354,25 @@ document.addEventListener("DOMContentLoaded", () => {
     const totalSections = sectionBreaks.length + 1;
 
     // 1. SECTION 1 ROOT HEADER
+    const firstBreakIdx = currentFields.findIndex((f) => f.type === "section_break");
+    const sec1FieldsEnd = firstBreakIdx === -1 ? currentFields.length : firstBreakIdx;
+    const isSec1Collapsed = collapsedSections.has("__sec1__");
+
     const sec1Card = document.createElement("div");
     sec1Card.className = "section-header-card section-root";
     sec1Card.innerHTML = `
       <div class="section-card-header">
-        <span class="section-badge root-badge">
-          <i class="fa-solid fa-layer-group"></i> Section 1 of ${totalSections}
-        </span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="section-collapse-btn" data-sec-key="__sec1__" title="${isSec1Collapsed ? "Expand section" : "Collapse section"}" style="background:none; border:1px solid var(--border); color:var(--text-muted); border-radius:6px; width:26px; height:26px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer;">
+            <i class="fa-solid ${isSec1Collapsed ? "fa-chevron-right" : "fa-chevron-down"}" style="font-size:0.72rem;"></i>
+          </button>
+          <span class="section-badge root-badge">
+            <i class="fa-solid fa-layer-group"></i> Section 1 of ${totalSections}
+          </span>
+          <span style="font-size:0.75rem; color:var(--text-muted); padding:2px 8px; border-radius:12px; border:1px solid var(--border);">
+            ${sec1FieldsEnd} ${sec1FieldsEnd === 1 ? "question" : "questions"}
+          </span>
+        </div>
         <button type="button" class="section-edit-badge" id="editSec1TitleBtn" title="Edit form title and description">
           <i class="fa-solid fa-pen"></i> Edit Form Info
         </button>
@@ -2180,30 +2390,41 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       };
     }
+    const collapseSec1Btn = sec1Card.querySelector(".section-collapse-btn");
+    if (collapseSec1Btn) {
+      collapseSec1Btn.onclick = (e) => {
+        e.stopPropagation();
+        if (collapsedSections.has("__sec1__")) collapsedSections.delete("__sec1__");
+        else collapsedSections.add("__sec1__");
+        renderFieldBuilder();
+      };
+    }
     sec1Card.dataset.index = "0";
     attachDragEvents(sec1Card, 0);
     fieldList.appendChild(sec1Card);
 
-    // Section 1 fields: index 0 up to first section_break
-    const firstBreakIdx = currentFields.findIndex((f) => f.type === "section_break");
-    const sec1FieldsEnd = firstBreakIdx === -1 ? currentFields.length : firstBreakIdx;
-
-    if (sec1FieldsEnd === 0) {
-      const emptyHint = document.createElement("div");
-      emptyHint.className = "empty-section-hint";
-      emptyHint.dataset.insertIndex = "0";
-      emptyHint.innerHTML = `
-        <i class="fa-solid fa-inbox"></i>
-        <p>Section 1 has no questions yet</p>
-        <button type="button" class="quick-add-btn" data-insert-index="0">
-          <i class="fa-solid fa-plus"></i> Add Question to Section 1
-        </button>
-      `;
-      attachDragEvents(emptyHint, 0);
-      fieldList.appendChild(emptyHint);
-    } else {
-      for (let i = 0; i < sec1FieldsEnd; i++) {
-        fieldList.appendChild(createFieldItemElement(currentFields[i], i));
+    if (!isSec1Collapsed) {
+      if (sec1FieldsEnd === 0) {
+        const emptyHint = document.createElement("div");
+        emptyHint.className = "empty-section-hint";
+        emptyHint.dataset.insertIndex = "0";
+        emptyHint.innerHTML = `
+          <i class="fa-solid fa-inbox"></i>
+          <p>Section 1 has no questions yet</p>
+          <button type="button" class="quick-add-btn" data-insert-index="0">
+            <i class="fa-solid fa-plus"></i> Add Question to Section 1
+          </button>
+        `;
+        attachDragEvents(emptyHint, 0);
+        fieldList.appendChild(emptyHint);
+      } else {
+        for (let i = 0; i < sec1FieldsEnd; i++) {
+          fieldList.appendChild(createFieldItemElement(currentFields[i], i));
+        }
+        const addHere = document.createElement("div");
+        addHere.style.cssText = "display:flex; justify-content:flex-end; margin:4px 0 8px;";
+        addHere.innerHTML = `<button type="button" class="quick-add-btn btn btn-outline-secondary btn-sm" data-insert-index="${sec1FieldsEnd}" style="font-size:0.8rem;"><i class="fa-solid fa-plus"></i> Add question to Section 1</button>`;
+        fieldList.appendChild(addHere);
       }
     }
 
@@ -2219,33 +2440,61 @@ document.addEventListener("DOMContentLoaded", () => {
       const secBreakIndex = i;
       const thisSecNum = secCounter;
       secCounter++;
-
-      // Section Header Card
-      const secCard = createSectionHeaderElement(field, secBreakIndex, thisSecNum, totalSections);
-      fieldList.appendChild(secCard);
+      const secKey = field.id || `sec_${secBreakIndex}`;
+      const isCollapsed = collapsedSections.has(secKey);
 
       // Section fields: from secBreakIndex + 1 up to next section_break or end
       let nextBreakIdx = currentFields.findIndex((f, idx) => idx > secBreakIndex && f.type === "section_break");
       if (nextBreakIdx === -1) nextBreakIdx = currentFields.length;
-
       const secFieldCount = nextBreakIdx - (secBreakIndex + 1);
 
-      if (secFieldCount === 0) {
-        const emptyHint = document.createElement("div");
-        emptyHint.className = "empty-section-hint";
-        emptyHint.dataset.insertIndex = String(secBreakIndex + 1);
-        emptyHint.innerHTML = `
-          <i class="fa-solid fa-inbox"></i>
-          <p>Section ${thisSecNum} has no questions yet</p>
-          <button type="button" class="quick-add-btn" data-insert-index="${secBreakIndex + 1}">
-            <i class="fa-solid fa-plus"></i> Add Question to Section ${thisSecNum}
-          </button>
-        `;
-        attachDragEvents(emptyHint, secBreakIndex + 1);
-        fieldList.appendChild(emptyHint);
-      } else {
-        for (let j = secBreakIndex + 1; j < nextBreakIdx; j++) {
-          fieldList.appendChild(createFieldItemElement(currentFields[j], j));
+      // Section Header Card
+      const secCard = createSectionHeaderElement(field, secBreakIndex, thisSecNum, totalSections);
+      const hdr = secCard.querySelector(".section-card-header");
+      if (hdr) {
+        const metaWrap = document.createElement("div");
+        metaWrap.style.cssText = "display:inline-flex; align-items:center; gap:6px; margin-right:auto;";
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.title = isCollapsed ? "Expand section" : "Collapse section";
+        toggleBtn.style.cssText = "background:none; border:1px solid var(--border); color:var(--text-muted); border-radius:6px; width:26px; height:26px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer;";
+        toggleBtn.innerHTML = `<i class="fa-solid ${isCollapsed ? "fa-chevron-right" : "fa-chevron-down"}" style="font-size:0.72rem;"></i>`;
+        toggleBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (collapsedSections.has(secKey)) collapsedSections.delete(secKey);
+          else collapsedSections.add(secKey);
+          renderFieldBuilder();
+        };
+        const countPill = document.createElement("span");
+        countPill.style.cssText = "font-size:0.75rem; color:var(--text-muted); padding:2px 8px; border-radius:12px; border:1px solid var(--border);";
+        countPill.textContent = `${secFieldCount} ${secFieldCount === 1 ? "question" : "questions"}`;
+        hdr.insertBefore(toggleBtn, hdr.firstChild);
+        hdr.insertBefore(countPill, toggleBtn.nextSibling);
+      }
+      fieldList.appendChild(secCard);
+
+      if (!isCollapsed) {
+        if (secFieldCount === 0) {
+          const emptyHint = document.createElement("div");
+          emptyHint.className = "empty-section-hint";
+          emptyHint.dataset.insertIndex = String(secBreakIndex + 1);
+          emptyHint.innerHTML = `
+            <i class="fa-solid fa-inbox"></i>
+            <p>Section ${thisSecNum} has no questions yet</p>
+            <button type="button" class="quick-add-btn" data-insert-index="${secBreakIndex + 1}">
+              <i class="fa-solid fa-plus"></i> Add Question to Section ${thisSecNum}
+            </button>
+          `;
+          attachDragEvents(emptyHint, secBreakIndex + 1);
+          fieldList.appendChild(emptyHint);
+        } else {
+          for (let j = secBreakIndex + 1; j < nextBreakIdx; j++) {
+            fieldList.appendChild(createFieldItemElement(currentFields[j], j));
+          }
+          const addHere = document.createElement("div");
+          addHere.style.cssText = "display:flex; justify-content:flex-end; margin:4px 0 8px;";
+          addHere.innerHTML = `<button type="button" class="quick-add-btn btn btn-outline-secondary btn-sm" data-insert-index="${nextBreakIdx}" style="font-size:0.8rem;"><i class="fa-solid fa-plus"></i> Add question to Section ${thisSecNum}</button>`;
+          fieldList.appendChild(addHere);
         }
       }
 
@@ -3112,13 +3361,24 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       currentDesign.multipleResponseProtection = chosenProtection;
+      if (chosenProtection === "unique_field") {
+        const ufSel = document.getElementById("uniqueFieldSelect");
+        currentDesign.uniqueFieldId = ufSel ? (ufSel.value || null) : (currentDesign.uniqueFieldId || null);
+      } else {
+        currentDesign.uniqueFieldId = null;
+      }
+
+      const slugInputEl = document.getElementById("customSlugInput");
+      const customSlug = slugInputEl ? slugInputEl.value.trim().toLowerCase() : "";
 
       const payload = {
         title: currentDesign.formTitle,
+        slug: customSlug || null,
         description: currentDesign.formDescription || "",
         fields: currentFields,
         design: currentDesign,
         multipleResponseProtection: chosenProtection,
+        uniqueFieldId: currentDesign.uniqueFieldId || null,
         responseLimit: currentDesign.responseLimit
           ? parseInt(currentDesign.responseLimit)
           : null,
@@ -3259,8 +3519,19 @@ document.addEventListener("DOMContentLoaded", () => {
   function renderStorageStatusUI(storage) {
     if (!storage) return;
 
-    const { role, storageProvider, drive } = storage;
-    const isCloudinary = storageProvider === "cloudinary";
+    const { role } = storage;
+    const storageProvider = storage.storageProvider || storage.storage_provider || "none";
+    const drive = storage.drive || {
+      status: storage.drive_status || "not_connected",
+      email: storage.drive_email || null,
+      connectedAt: storage.drive_connected_at || null,
+      errorMessage: storage.drive_error_message || null,
+    };
+    const isCloudinary = storageProvider === "cloudinary" || Boolean(storage.cloudinaryAllowed || storage.cloudinary_allowed);
+    const quotaStorageCard = document.getElementById("quotaStorageCard");
+    if (quotaStorageCard) {
+      quotaStorageCard.style.display = isCloudinary ? "" : "none";
+    }
 
     // Update Library storage card
     const cardTitle = document.getElementById("storageCardTitle");
@@ -3280,21 +3551,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const builderNote = document.getElementById("builderStorageNote");
 
     if (isCloudinary) {
+      const saDriveStatus = drive?.status || "not_connected";
+      const saDriveConnected = saDriveStatus === "connected";
       if (badge) {
-        badge.className = "storage-badge badge-cloudinary";
-        badge.innerHTML = '<i class="fa-solid fa-cloud"></i> Cloudinary (Active)';
+        badge.className = saDriveConnected ? "storage-badge badge-drive" : "storage-badge badge-cloudinary";
+        badge.innerHTML = saDriveConnected
+          ? '<i class="fa-brands fa-google-drive"></i> Cloudinary + Drive'
+          : '<i class="fa-solid fa-cloud"></i> Cloudinary (Active)';
       }
-      if (cardHeading) cardHeading.textContent = "Platform Cloudinary Storage";
+      if (cardHeading) cardHeading.textContent = "Storage (Cloudinary & Google Drive)";
       if (cardIcon) {
         cardIcon.className = "fa-solid fa-cloud";
-        cardIcon.style.color = "#2563eb";
+        cardIcon.style.color = "var(--primary)";
       }
       if (body) {
-        body.innerHTML = "Your account has <strong>Cloudinary Platform Storage</strong> enabled. Assets and attachments are stored in the platform cloud.";
+        const driveInfo = saDriveConnected && drive?.email
+          ? ` Google Drive is connected (<strong>${escapeHtml(drive.email)}</strong>).`
+          : " You can also connect Google Drive below.";
+        body.innerHTML = `Your account has <strong>Cloudinary Platform Storage</strong> enabled.${driveInfo}`;
       }
-      if (connectBtn) connectBtn.style.display = "none";
-      if (reconnectBtn) reconnectBtn.style.display = "none";
-      if (disconnectBtn) disconnectBtn.style.display = "none";
+      if (connectBtn) connectBtn.style.display = saDriveConnected ? "none" : "inline-flex";
+      if (reconnectBtn) reconnectBtn.style.display = (saDriveStatus === "permission_expired" || saDriveStatus === "reconnect_required") ? "inline-flex" : "none";
+      if (disconnectBtn) disconnectBtn.style.display = saDriveConnected ? "inline-flex" : "none";
 
       if (builderBadge) {
         builderBadge.className = "storage-badge badge-cloudinary";
@@ -3322,7 +3600,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (body) {
           const emailText = drive.email ? ` (<strong>${escapeHtml(drive.email)}</strong>)` : "";
-          body.innerHTML = `Your Google Drive is connected${emailText}. Form media and responses are stored inside your <code>Zeon Forms/</code> Drive folder and do not consume platform storage.`;
+          body.innerHTML = `Your Google Drive is connected${emailText}. Form media and responses are stored inside your <code>KumoFumi Forms/</code> Drive folder and do not consume platform storage.`;
         }
         if (connectBtn) connectBtn.style.display = "none";
         if (reconnectBtn) reconnectBtn.style.display = "none";
@@ -3411,12 +3689,13 @@ document.addEventListener("DOMContentLoaded", () => {
         validateStatus: () => true
       });
 
-      if (res.status >= 200 && res.status < 300 && res.data?.authUrl) {
+      const oauthUrl = res.data?.authUrl || res.data?.url;
+      if (res.status >= 200 && res.status < 300 && oauthUrl) {
         closeDriveConnectPromptModal();
         const width = 600, height = 700;
         const left = window.screen.width / 2 - width / 2;
         const top = window.screen.height / 2 - height / 2;
-        window.open(res.data.authUrl, "GoogleDriveAuth", `width=${width},height=${height},top=${top},left=${left}`);
+        window.open(oauthUrl, "GoogleDriveAuth", `width=${width},height=${height},top=${top},left=${left}`);
       } else {
         alert(res.data?.message || res.data?.error || "Failed to initialize Google OAuth.");
       }
@@ -3522,7 +3801,7 @@ document.addEventListener("DOMContentLoaded", () => {
           : FORM_TEMPLATES.filter((t) => t.category === cat.id).length;
       return `
         <button type="button" class="template-cat-pill ${isActive ? "active" : ""}" data-category="${cat.id}">
-          <i class="fa-solid ${cat.icon}"></i>
+          ${cat.icon ? `<i class="fa-solid ${cat.icon}"></i>` : ""}
           <span>${cat.label}</span>
           <span style="opacity:0.75; font-size:0.75rem;">(${count})</span>
         </button>
@@ -3545,9 +3824,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (filtered.length === 0) {
       templatesGrid.innerHTML = `
         <div style="grid-column: 1 / -1; text-align: center; padding: 48px 20px; color: var(--text-muted);">
-          <i class="fa-solid fa-file-circle-question" style="font-size: 2.5rem; margin-bottom: 12px; opacity: 0.5;"></i>
-          <h4 style="margin: 0 0 6px; font-size: 1.1rem; color: var(--text-main);">No templates found</h4>
-          <p style="margin: 0; font-size: 0.88rem;">Try adjusting your search query or choosing another category.</p>
+          <h4 style="margin: 0 0 6px; font-size: 1.05rem; color: var(--text-main);">No templates yet</h4>
+          <p style="margin: 0; font-size: 0.88rem;">Structured college and custom templates will be added here soon.</p>
         </div>
       `;
       return;
@@ -3695,6 +3973,14 @@ document.addEventListener("DOMContentLoaded", () => {
     formMode = "create";
     currentFormId = null;
     currentFormSlug = null;
+    const newSlugEl = document.getElementById("customSlugInput");
+    if (newSlugEl) newSlugEl.value = "";
+    const newSlugPrefixEl = document.getElementById("customSlugPrefix");
+    if (newSlugPrefixEl) {
+      const rawOwner = (isSuperAdmin ? "admin" : (localStorage.getItem("adminUsername") || "user")).trim().toLowerCase();
+      const ownerPath = rawOwner === "super admin" || rawOwner === "superadmin" ? "admin" : rawOwner;
+      newSlugPrefixEl.textContent = `/${ownerPath}/`;
+    }
     currentFields = fields;
     currentDesign = {
       ...currentDesign,
@@ -5683,14 +5969,23 @@ document.addEventListener("DOMContentLoaded", () => {
       if (respText) respText.textContent = `${respUsed.toLocaleString()} / ${respLimitStr}`;
       if (respBar) respBar.style.width = `${respPct}%`;
 
-      // Storage
+      // Storage (hidden for Google Drive users since files live in their own Drive)
+      const storageState = window._userStorageState || currentUserStorage;
+      const isPlatformStorage = storageState
+        ? ((storageState.storageProvider || storageState.storage_provider) === "cloudinary" || Boolean(storageState.cloudinaryAllowed || storageState.cloudinary_allowed))
+        : isSuperAdminUser;
+      const quotaStorageCard = document.getElementById("quotaStorageCard");
+      if (quotaStorageCard) {
+        quotaStorageCard.style.display = isPlatformStorage ? "" : "none";
+      }
+
       const storageUsedBytes = quota.storageBytes?.used || 0;
       const storageLimitBytes = quota.storageBytes?.limit || 100 * 1024 * 1024;
       const storageUsedMB = (storageUsedBytes / (1024 * 1024)).toFixed(1);
       const storageLimitMB = (storageLimitBytes / (1024 * 1024)).toFixed(0);
       const isUnlimitedStorage = isSuperAdminUser || storageLimitBytes >= 100 * 1024 * 1024 * 1024;
       const storageLimitStr = isUnlimitedStorage ? "Unlimited" : `${storageLimitMB} MB`;
-      const storagePct = isUnlimitedStorage ? 0 : Math.min(100, Math.round((storageUsedBytes / storageLimitBytes) * 100));
+      const storagePct = (isUnlimitedStorage || !isPlatformStorage) ? 0 : Math.min(100, Math.round((storageUsedBytes / storageLimitBytes) * 100));
       const storageText = document.getElementById("quotaStorageText");
       const storageBar = document.getElementById("quotaStorageBar");
       if (storageText) storageText.textContent = `${storageUsedMB} MB / ${storageLimitStr}`;
@@ -5699,7 +5994,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // Warning Badge — never show for superadmin
       const warningBadge = document.getElementById("quotaWarningBadge");
       if (warningBadge) {
-        if (!isSuperAdminUser && (formsPct >= 80 || respPct >= 80 || storagePct >= 80)) {
+        if (!isSuperAdminUser && (formsPct >= 80 || respPct >= 80 || (isPlatformStorage && storagePct >= 80))) {
           warningBadge.style.display = "inline-flex";
         } else {
           warningBadge.style.display = "none";
@@ -5708,6 +6003,137 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       console.error("loadUserQuota error:", err);
     }
+  }
+
+  // ===================================================================
+  // ACCOUNT DASHBOARD (Per-form storage, password & account deletion)
+  // ===================================================================
+
+  function formatBytes(bytes) {
+    const b = Number(bytes) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  async function loadAccountDashboard() {
+    const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+    if (!token) return;
+
+    const uEl = document.getElementById("acctUsername");
+    const eEl = document.getElementById("acctEmail");
+    const sEl = document.getElementById("acctStorageProvider");
+    const tEl = document.getElementById("acctTotalStorage");
+    const tbody = document.getElementById("acctStorageTableBody");
+    const dangerZone = document.getElementById("acctDangerZone");
+
+    if (dangerZone) {
+      dangerZone.style.display = isSuperAdmin ? "none" : "";
+    }
+
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="4" style="padding: 18px 8px; text-align: center; color: var(--text-muted);">Loading...</td></tr>`;
+    }
+
+    try {
+      const [meRes, brRes] = await Promise.all([
+        axios(`${API_BASE}/api/user/me`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true }),
+        axios(`${API_BASE}/api/user/storage-breakdown`, { headers: { Authorization: `Bearer ${token}` }, validateStatus: () => true }),
+      ]);
+
+      if (meRes.status >= 200 && meRes.status < 300 && meRes.data?.user) {
+        const u = meRes.data.user;
+        if (uEl) uEl.textContent = u.username || "—";
+        if (eEl) eEl.textContent = u.email || (u.role === "superadmin" ? "Platform Admin" : "—");
+        if (sEl) {
+          if (u.storage_provider === "google_drive") {
+            sEl.textContent = u.drive_email ? `Google Drive (${u.drive_email})` : "Google Drive";
+          } else if (u.storage_provider === "cloudinary" || u.cloudinary_allowed) {
+            sEl.textContent = "Cloudinary";
+          } else {
+            sEl.textContent = "Not connected";
+          }
+        }
+      }
+
+      if (brRes.status >= 200 && brRes.status < 300 && brRes.data?.success) {
+        if (tEl) tEl.textContent = formatBytes(brRes.data.totalBytes || 0);
+        const rows = brRes.data.forms || [];
+        if (tbody) {
+          if (rows.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="4" style="padding: 18px 8px; text-align: center; color: var(--text-muted);">No forms yet.</td></tr>`;
+          } else {
+            tbody.innerHTML = rows.map((f) => `
+              <tr style="border-bottom: 1px solid var(--border);">
+                <td style="padding: 10px 8px;"><strong>${escapeHtml(f.name || f.slug)}</strong></td>
+                <td style="padding: 10px 8px;">${Number(f.responseCount || 0).toLocaleString()}</td>
+                <td style="padding: 10px 8px;">${Number(f.fileCount || 0).toLocaleString()}</td>
+                <td style="padding: 10px 8px;">${formatBytes(f.storageBytes || 0)}</td>
+              </tr>
+            `).join("");
+          }
+        }
+      }
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="4" style="padding: 18px 8px; text-align: center; color: var(--danger);">Failed to load storage usage.</td></tr>`;
+      }
+    }
+  }
+
+  const refreshAccountStorageBtn = document.getElementById("refreshAccountStorageBtn");
+  if (refreshAccountStorageBtn) {
+    refreshAccountStorageBtn.addEventListener("click", loadAccountDashboard);
+  }
+
+  const deleteAccountBtn = document.getElementById("deleteAccountBtn");
+  if (deleteAccountBtn) {
+    deleteAccountBtn.addEventListener("click", async () => {
+      const pwInput = document.getElementById("deleteAccountPassword");
+      const msgEl = document.getElementById("deleteAccountMsg");
+      const password = pwInput ? pwInput.value : "";
+      if (msgEl) msgEl.style.display = "none";
+
+      if (!password) {
+        if (msgEl) {
+          msgEl.textContent = "Enter your password to confirm deletion.";
+          msgEl.style.display = "block";
+        }
+        return;
+      }
+
+      const confirmed = window.CustomDialog
+        ? await CustomDialog.confirm("Permanently delete your account and disconnect Google Drive?", "Delete Account")
+        : confirm("Permanently delete your account and disconnect Google Drive?");
+      if (!confirmed) return;
+
+      const token = localStorage.getItem("token") || localStorage.getItem("adminToken");
+      deleteAccountBtn.disabled = true;
+      try {
+        const res = await axios(`${API_BASE}/api/user/account`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          data: { password },
+          validateStatus: () => true,
+        });
+        if (res.status >= 200 && res.status < 300) {
+          localStorage.removeItem("token");
+          localStorage.removeItem("adminToken");
+          window.location.href = "index.html";
+        } else if (msgEl) {
+          msgEl.textContent = res.data?.error || "Could not delete account.";
+          msgEl.style.display = "block";
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.textContent = err.message || "Network error.";
+          msgEl.style.display = "block";
+        }
+      } finally {
+        deleteAccountBtn.disabled = false;
+      }
+    });
   }
 
   // ===================================================================
@@ -6274,32 +6700,32 @@ document.addEventListener("DOMContentLoaded", () => {
         `;
       }
 
-      let storageBadge = `<span class="badge badge-drive-off" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-brands fa-google-drive"></i> Not connected</span>`;
+      let storageBadge = `<span class="badge badge-drive-off" style="font-size:0.72rem; padding:3px 7px; border-radius:4px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;"><i class="fa-brands fa-google-drive"></i> Not connected</span>`;
       if (user.storage_provider === "cloudinary" || user.role === "superadmin") {
-        storageBadge = `<span class="badge badge-cloudinary" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-solid fa-cloud"></i> Cloudinary</span>`;
+        storageBadge = `<span class="badge badge-cloudinary" style="font-size:0.72rem; padding:3px 7px; border-radius:4px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;"><i class="fa-solid fa-cloud"></i> Cloudinary</span>`;
       } else if (user.drive_status === "connected") {
-        storageBadge = `<span class="badge badge-drive" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;" title="${escapeHtml(user.drive_email || '')}"><i class="fa-brands fa-google-drive"></i> Connected</span>`;
+        storageBadge = `<span class="badge badge-drive" style="font-size:0.72rem; padding:3px 7px; border-radius:4px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;" title="${escapeHtml(user.drive_email || '')}"><i class="fa-brands fa-google-drive"></i> Connected</span>`;
       } else if (user.drive_status === "permission_expired" || user.drive_status === "reconnect_required") {
-        storageBadge = `<span class="badge badge-drive-warn" style="font-size:0.75rem; padding:2px 6px; border-radius:4px; display:inline-block; margin-bottom:2px;"><i class="fa-solid fa-triangle-exclamation"></i> Reconnect</span>`;
+        storageBadge = `<span class="badge badge-drive-warn" style="font-size:0.72rem; padding:3px 7px; border-radius:4px; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;"><i class="fa-solid fa-triangle-exclamation"></i> Reconnect</span>`;
       }
 
       tr.innerHTML = `
-        <td style="padding:10px 8px; text-align:center;">${checkboxCell}</td>
-        <td style="padding:10px 8px;">
+        <td style="padding:10px 6px; text-align:center; vertical-align:middle;">${checkboxCell}</td>
+        <td style="padding:10px 6px; white-space:nowrap; vertical-align:middle;">
           <div style="font-weight:600; color:var(--text-main);">${escapeHtml(user.name || user.username)}</div>
           <div style="font-size:0.75rem; color:var(--text-muted);">@${escapeHtml(user.username)}</div>
         </td>
-        <td style="padding:10px 8px; color:var(--text-muted); font-size:0.82rem;">${escapeHtml(user.email || '—')}</td>
-        <td style="padding:10px 8px;">${planBadge}</td>
-        <td style="padding:10px 8px;">${statusBadge}</td>
-        <td style="padding:10px 8px; text-align:center;">${formsCount}</td>
-        <td style="padding:10px 8px; text-align:center;">${respCount}</td>
-        <td style="padding:10px 8px;">
+        <td style="padding:10px 6px; color:var(--text-muted); font-size:0.82rem; white-space:nowrap; vertical-align:middle;">${escapeHtml(user.email || '—')}</td>
+        <td style="padding:10px 6px; white-space:nowrap; vertical-align:middle;">${planBadge}</td>
+        <td style="padding:10px 6px; white-space:nowrap; vertical-align:middle;">${statusBadge}</td>
+        <td style="padding:10px 6px; text-align:center; vertical-align:middle;">${formsCount}</td>
+        <td style="padding:10px 6px; text-align:center; vertical-align:middle;">${respCount}</td>
+        <td style="padding:10px 6px; white-space:nowrap; vertical-align:middle;">
           ${storageBadge}
-          <div style="font-size:0.75rem; color:var(--text-muted);">${storageFormatted}</div>
+          <span style="font-size:0.75rem; color:var(--text-muted); margin-left:6px;">${storageFormatted}</span>
         </td>
-        <td style="padding:10px 8px; color:var(--text-muted); font-size:0.82rem;">${created}</td>
-        <td style="padding:10px 8px; text-align:right;">${actionsHtml}</td>
+        <td style="padding:10px 6px; color:var(--text-muted); font-size:0.82rem; white-space:nowrap; vertical-align:middle;">${created}</td>
+        <td style="padding:10px 6px; text-align:right; white-space:nowrap; vertical-align:middle;">${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
     });

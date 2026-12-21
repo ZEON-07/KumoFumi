@@ -135,7 +135,7 @@
       >
         <form id="signUpForm" class="auth-form" novalidate>
           <h2 class="auth-title">Create Account</h2>
-          <p class="auth-subtitle">Sign up for a free Zeon Forms account</p>
+          <p class="auth-subtitle">Sign up for a free KumoFumi account</p>
 
           <div
             id="signUpAlert"
@@ -323,37 +323,20 @@
           </button>
         </div>
         <div class="modal-body">
-          <p style="font-size: 0.9rem; color: var(--text-muted); margin: 0 0 16px; line-height: 1.5;">
-            Enter the username or email address associated with your account, and we'll send a password reset link to your email.
+          <p style="font-size: 0.9rem; color: var(--text-muted); margin: 0 0 18px; line-height: 1.5;">
+            Verify your Google account to reset your password instantly — no email link or OTP required.
           </p>
 
           <div id="forgotPasswordAlert" class="form-alert-box" role="alert" style="display: none;"></div>
 
-          <form id="forgotPasswordForm" novalidate>
-            <div class="input-group">
-              <div class="input-wrapper">
-                <input
-                  type="text"
-                  id="forgotPasswordIdentifier"
-                  class="input-field"
-                  placeholder="Username or Email Address"
-                  autocomplete="username"
-                  required
-                  aria-label="Username or Email"
-                />
-              </div>
-              <span id="forgotPasswordError" class="field-error-msg" aria-live="polite"></span>
-            </div>
-
-            <div style="display: flex; gap: 10px; margin-top: 14px;">
-              <button type="submit" id="forgotPasswordSubmitBtn" class="btn-auth-primary" style="flex: 1; margin: 0;">
-                Send Reset Link
-              </button>
-              <button type="button" id="cancelForgotPasswordBtn" style="margin: 0; padding: 12px 18px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-secondary, rgba(0,0,0,0.05)); color: var(--text-main); font-weight: 600; cursor: pointer;">
-                Cancel
-              </button>
-            </div>
-          </form>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <button type="button" id="googlePasswordResetBtn" class="btn-auth-primary" style="margin: 0; display: inline-flex; align-items: center; justify-content: center; gap: 10px;">
+              <i class="fa-brands fa-google"></i> Continue with Google
+            </button>
+            <button type="button" id="cancelForgotPasswordBtn" style="margin: 0; padding: 11px 18px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text-main); font-weight: 600; cursor: pointer;">
+              Cancel
+            </button>
+          </div>
         </div>
       </div>
     </div>

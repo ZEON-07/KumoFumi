@@ -1,0 +1,58 @@
+name = "custom-forms-api"
+main = "src/index.js"
+compatibility_date = "2026-01-26"
+
+# =========================
+# DEFAULT — LOCAL DEVELOPMENT
+# =========================
+
+[vars]
+ALLOWED_ORIGIN = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8787,http://127.0.0.1:8787"
+APP_ORIGIN = "http://127.0.0.1:8787"
+ENVIRONMENT = "development"
+R2_STORAGE_ENABLED = "false"
+
+# Secrets must be placed in api/.dev.vars (local) or set via `wrangler secret put` (prod):
+# ADMIN_PASSWORD, JWT_SECRET, RESPONSE_IDENTITY_SECRET, DRIVE_ENCRYPTION_KEY,
+# GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI,
+# CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
+
+[[d1_databases]]
+binding = "DB"
+database_name = "custom-forms-db"
+database_id = "YOUR_D1_DATABASE_ID"
+
+[[kv_namespaces]]
+binding = "LIMITER"
+id = "YOUR_KV_NAMESPACE_ID"
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+
+
+# =========================
+# PRODUCTION
+# =========================
+
+[env.production]
+name = "custom-forms-api"
+
+[env.production.vars]
+ALLOWED_ORIGIN = "https://your-domain.example.com"
+APP_ORIGIN = "https://your-domain.example.com"
+ENVIRONMENT = "production"
+R2_STORAGE_ENABLED = "false"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "custom-forms-db"
+database_id = "YOUR_D1_DATABASE_ID"
+
+[[env.production.kv_namespaces]]
+binding = "LIMITER"
+id = "YOUR_KV_NAMESPACE_ID"
+
+[env.production.assets]
+directory = "../dist"
+binding = "ASSETS"

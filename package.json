@@ -1,7 +1,7 @@
 {
   "name": "zeon-forms-frontend",
   "version": "1.0.0",
-  "description": "Production build system for Zeon Forms",
+  "description": "Production build system for KumoFumi",
   "main": "build.js",
   "scripts": {
     "dev": "concurrently -k -n WEB,API -c cyan,green \"npm run dev:web\" \"npm run dev:api\"",
@@ -22,7 +22,6 @@
     "fs-extra": "^11.1.1",
     "glob": "^10.3.10",
     "html-minifier-terser": "^7.2.0",
-    "javascript-obfuscator": "^4.1.1",
     "vite": "^8.3.0",
     "wrangler": "^4.151.1"
   }

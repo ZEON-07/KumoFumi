@@ -25,6 +25,18 @@ export async function verifyToken(token, secret) {
  * @param {string} b - The correct password (stored in env)
  * @returns {boolean}
  */
+function constantTimeEqual(aBuf, bBuf) {
+    if (aBuf.length !== bBuf.length) return false;
+    if (typeof crypto?.subtle?.timingSafeEqual === "function") {
+        return crypto.subtle.timingSafeEqual(aBuf, bBuf);
+    }
+    let diff = 0;
+    for (let i = 0; i < aBuf.length; i++) {
+        diff |= aBuf[i] ^ bBuf[i];
+    }
+    return diff === 0;
+}
+
 export async function checkPassword(a, b) {
     if (!a || !b) return false;
     const enc = new TextEncoder();
@@ -35,14 +47,14 @@ export async function checkPassword(a, b) {
        return compareHashes(a, b);
     }
 
-    return crypto.subtle.timingSafeEqual(aBuf, bBuf);
+    return constantTimeEqual(aBuf, bBuf);
 }
 
 async function compareHashes(a, b) {
     const enc = new TextEncoder();
-    const aHash = await crypto.subtle.digest("SHA-256", enc.encode(a));
-    const bHash = await crypto.subtle.digest("SHA-256", enc.encode(b));
-    return crypto.subtle.timingSafeEqual(aHash, bHash);
+    const aHash = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(a)));
+    const bHash = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(b)));
+    return constantTimeEqual(aHash, bHash);
 }
 
 /**
@@ -120,8 +132,7 @@ export async function verifyUserPassword(inputPassword, storedHash, storedSalt) 
 
         const a = enc.encode(computedHex);
         const b = enc.encode(expectedHex);
-        if (a.length !== b.length) return false;
-        return crypto.subtle.timingSafeEqual(a, b);
+        return constantTimeEqual(a, b);
     }
 
     // Legacy salted SHA-256 fallback: hex(SHA-256(salt + ":" + password))
@@ -132,8 +143,7 @@ export async function verifyUserPassword(inputPassword, storedHash, storedSalt) 
         .join("");
     const a = enc.encode(computedHex);
     const b = enc.encode(storedHash);
-    if (a.length !== b.length) return false;
-    return crypto.subtle.timingSafeEqual(a, b);
+    return constantTimeEqual(a, b);
 }
 
 // Alias for backwards-compatibility with previous sub-admin code

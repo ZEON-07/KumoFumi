@@ -9,9 +9,12 @@
  * @returns {Promise<CryptoKey>}
  */
 async function getAesKey(secretKey) {
+    if (!secretKey) {
+        throw new Error('Server misconfiguration: encryption secret key is required.');
+    }
     const enc = new TextEncoder();
     // SHA-256 hash ensures a consistent 256-bit key length
-    const hash = await crypto.subtle.digest('SHA-256', enc.encode(secretKey || 'zeon_default_fallback_storage_encryption_secret_key_32b'));
+    const hash = await crypto.subtle.digest('SHA-256', enc.encode(secretKey));
     return await crypto.subtle.importKey(
         'raw',
         hash,
@@ -83,6 +86,9 @@ export async function decryptToken(encryptedString, secretKey) {
  * @returns {Promise<string>}
  */
 export async function createOAuthState(userId, secret) {
+    if (!secret) {
+        throw new Error('Server misconfiguration: OAuth state HMAC secret is required.');
+    }
     const payload = JSON.stringify({
         userId,
         timestamp: Date.now(),
@@ -92,7 +98,7 @@ export async function createOAuthState(userId, secret) {
     const enc = new TextEncoder();
     const key = await crypto.subtle.importKey(
         'raw',
-        enc.encode(secret || 'oauth_state_hmac_secret'),
+        enc.encode(secret),
         { name: 'HMAC', hash: 'SHA-256' },
         false,
         ['sign']
@@ -114,7 +120,7 @@ export async function createOAuthState(userId, secret) {
  * @returns {Promise<{ userId: string }|null>}
  */
 export async function verifyOAuthState(state, secret, maxAgeMs = 15 * 60 * 1000) {
-    if (!state || !state.includes('.')) return null;
+    if (!state || !state.includes('.') || !secret) return null;
     try {
         const [payloadB64, sigHex] = state.split('.');
         if (!payloadB64 || !sigHex) return null;
@@ -124,7 +130,7 @@ export async function verifyOAuthState(state, secret, maxAgeMs = 15 * 60 * 1000)
 
         const key = await crypto.subtle.importKey(
             'raw',
-            enc.encode(secret || 'oauth_state_hmac_secret'),
+            enc.encode(secret),
             { name: 'HMAC', hash: 'SHA-256' },
             false,
             ['verify']

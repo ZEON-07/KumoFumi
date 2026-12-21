@@ -1032,6 +1032,15 @@ document.addEventListener("DOMContentLoaded", () => {
         formData._idempotency_key = window._formSubmissionIdempotencyKey;
 
         const slug = formSlug;
+        const requiresGoogle = window.formContext?.design?.allowMultipleResponses === false
+            && window.formContext?.design?.multipleResponseProtection === 'google';
+        const googleToken = requiresGoogle ? sessionStorage.getItem(`google_verify_token:${slug}`) : null;
+        if (requiresGoogle && !googleToken) {
+            alert("Please verify your Google account before submitting this form.");
+            submitBtn.disabled = false;
+            if (btnText) btnText.textContent = "Submit";
+            return;
+        }
 
         try {
             const reqHeaders = { 'Content-Type': 'application/json' };
@@ -1040,6 +1049,9 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             reqHeaders['X-Browser-Identifier'] = browserId;
             reqHeaders['Idempotency-Key'] = window._formSubmissionIdempotencyKey;
+            if (googleToken) {
+                reqHeaders['X-Respondent-Google-Token'] = googleToken;
+            }
 
             const res = await axios.post(API_BASE + `/api/forms/${slug}/submit`, formData, {
                 headers: reqHeaders,
@@ -1047,6 +1059,16 @@ document.addEventListener("DOMContentLoaded", () => {
             });
 
             const result = res.data;
+
+            if (res.status === 401 && result?.error === 'GOOGLE_VERIFICATION_REQUIRED') {
+                sessionStorage.removeItem(`google_verify_token:${slug}`);
+                sessionStorage.removeItem(`google_verify_email:${slug}`);
+                renderGoogleVerifyBanner();
+                alert(result?.message || "Please verify your Google account before submitting.");
+                submitBtn.disabled = false;
+                if (btnText) btnText.textContent = "Submit";
+                return;
+            }
 
             if (res.status === 409) {
                 const friendlyMessage = result?.message || "A response has already been submitted using this browser or network.";
@@ -1202,6 +1224,101 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
     }
+    function renderGoogleVerifyBanner() {
+        const requiresGoogle = window.formContext?.design?.allowMultipleResponses === false
+            && window.formContext?.design?.multipleResponseProtection === 'google';
+        let banner = document.getElementById("googleVerifyBanner");
+        if (!requiresGoogle) {
+            if (banner) banner.remove();
+            return;
+        }
+
+        const slug = formSlug || window.formContext?.slug || "";
+        const email = sessionStorage.getItem(`google_verify_email:${slug}`);
+        const token = sessionStorage.getItem(`google_verify_token:${slug}`);
+
+        if (!banner && submitBtn) {
+            const actionsRow = submitBtn.closest(".form-actions") || submitBtn.parentNode;
+            const insertParent = actionsRow.parentNode || actionsRow;
+            banner = document.createElement("div");
+            banner.id = "googleVerifyBanner";
+            banner.style.cssText = "width:100%; box-sizing:border-box; margin:16px 0 12px; padding:16px 20px; background:var(--theme-bg-card, #111114); border:1px solid var(--theme-border, #27272a); border-radius:10px; display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; font-size:0.9rem; color:var(--theme-text-secondary, #a1a1aa);";
+            if (insertParent !== actionsRow) {
+                insertParent.insertBefore(banner, actionsRow);
+            } else {
+                actionsRow.insertBefore(banner, submitBtn);
+            }
+        }
+        if (!banner) return;
+
+        if (token && email) {
+            const safeEmail = String(email).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+            banner.innerHTML = `
+                <span style="color:#10b981; font-weight:500;">Verified as <strong>${safeEmail}</strong></span>
+                <button type="button" id="googleVerifyChangeBtn" style="background:none; border:1px solid var(--border, #d1d5db); padding:6px 10px; border-radius:6px; cursor:pointer; font-size:0.8rem; color:inherit;">Change</button>
+            `;
+            const changeBtn = banner.querySelector("#googleVerifyChangeBtn");
+            if (changeBtn) {
+                changeBtn.onclick = () => {
+                    sessionStorage.removeItem(`google_verify_token:${slug}`);
+                    sessionStorage.removeItem(`google_verify_email:${slug}`);
+                    renderGoogleVerifyBanner();
+                };
+            }
+        } else {
+            banner.innerHTML = `
+                <span>Verify your Google account to submit (1 response per account).</span>
+                <button type="button" id="googleVerifyStartBtn" style="background:#fff; color:#111; border:1px solid #d1d5db; padding:7px 14px; border-radius:6px; cursor:pointer; font-weight:600; font-size:0.85rem; display:inline-flex; align-items:center; gap:6px;">
+                    <i class="fa-brands fa-google"></i> Verify with Google
+                </button>
+            `;
+            const startBtn = banner.querySelector("#googleVerifyStartBtn");
+            if (startBtn) {
+                startBtn.onclick = async () => {
+                    try {
+                        startBtn.disabled = true;
+                        const res = await axios.get(`${API_BASE}/api/forms/${encodeURIComponent(slug)}/google-auth`, {
+                            validateStatus: () => true
+                        });
+                        const authUrl = res.data?.authUrl || res.data?.url;
+                        if (res.status >= 200 && res.status < 300 && authUrl) {
+                            const w = 520, h = 640;
+                            const left = window.screen.width / 2 - w / 2;
+                            const top = window.screen.height / 2 - h / 2;
+                            window.open(authUrl, "RespondentGoogleVerify", `width=${w},height=${h},top=${top},left=${left}`);
+                        } else {
+                            alert(res.data?.error || "Could not start Google verification.");
+                        }
+                    } catch (err) {
+                        alert("Error starting Google verification: " + err.message);
+                    } finally {
+                        startBtn.disabled = false;
+                    }
+                };
+            }
+        }
+    }
+
+    window.addEventListener("message", (e) => {
+        if (e.data?.type === "RESPONDENT_GOOGLE_VERIFIED" && e.data?.token && e.data?.email) {
+            const slug = e.data.slug || formSlug || window.formContext?.slug || "";
+            sessionStorage.setItem(`google_verify_token:${slug}`, e.data.token);
+            sessionStorage.setItem(`google_verify_email:${slug}`, e.data.email);
+            renderGoogleVerifyBanner();
+        }
+    });
+
     init();
+    // Wait for window.formContext to finish loading from API before rendering the Google verify banner
+    let gBannerTries = 0;
+    const gBannerTimer = setInterval(() => {
+        gBannerTries++;
+        if (window.formContext?.design) {
+            renderGoogleVerifyBanner();
+            clearInterval(gBannerTimer);
+        } else if (gBannerTries >= 25) {
+            clearInterval(gBannerTimer);
+        }
+    }, 120);
 });
 
