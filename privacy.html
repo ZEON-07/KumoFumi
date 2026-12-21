@@ -30,52 +30,67 @@
         background: var(--bg);
         color: var(--text);
         line-height: 1.65;
-        padding: 32px 16px 64px;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        padding: 40px 20px 48px;
       }
       .wrap {
-        max-width: 760px;
+        width: 100%;
+        max-width: 720px;
         margin: 0 auto;
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 12px;
-        padding: 36px 32px;
+        padding: 36px 36px 32px;
+        text-align: left;
       }
       .top {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        gap: 12px;
-        margin-bottom: 24px;
+        gap: 16px;
+        margin-bottom: 18px;
         padding-bottom: 16px;
         border-bottom: 1px solid var(--border);
-        flex-wrap: wrap;
       }
-      h1 { font-size: 1.6rem; font-weight: 700; }
-      h2 { font-size: 1.08rem; font-weight: 600; margin: 24px 0 8px; }
+      h1 { font-size: 1.55rem; font-weight: 700; line-height: 1.2; }
+      h2 { font-size: 1.05rem; font-weight: 600; margin: 22px 0 8px; }
       p, li { font-size: 0.94rem; color: var(--muted); }
       ul { padding-left: 20px; margin: 8px 0; }
       li { margin-bottom: 6px; }
       a { color: var(--accent); text-decoration: none; }
       a:hover { text-decoration: underline; }
-      .meta { font-size: 0.82rem; color: var(--muted); margin-bottom: 18px; }
+      .meta { font-size: 0.82rem; color: var(--muted); margin-bottom: 16px; }
       .back {
-        font-size: 0.88rem;
-        padding: 7px 14px;
+        font-size: 0.85rem;
+        font-weight: 500;
+        padding: 8px 14px;
         border: 1px solid var(--border);
         border-radius: 8px;
         color: var(--text);
+        white-space: nowrap;
       }
       .back:hover { text-decoration: none; border-color: var(--accent); }
       footer {
-        max-width: 760px;
-        margin: 20px auto 0;
+        width: 100%;
+        max-width: 720px;
+        margin: 22px auto 0;
         text-align: center;
         font-size: 0.84rem;
         color: var(--muted);
         display: flex;
         justify-content: center;
-        gap: 18px;
+        align-items: center;
+        gap: 20px;
         flex-wrap: wrap;
+      }
+      @media (max-width: 600px) {
+        body { padding: 20px 12px 36px; }
+        .wrap { padding: 24px 20px; }
+        .top { flex-direction: column; align-items: flex-start; gap: 10px; }
       }
     </style>
   </head>

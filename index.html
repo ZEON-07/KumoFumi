@@ -26,8 +26,19 @@
   </head>
 
   <body class="auth-page">
-    <!-- Header with Theme Toggle -->
-    <header class="auth-header-bar">
+    <!-- Header with GitHub & Theme Toggle -->
+    <header class="auth-header-bar" style="display: flex; align-items: center; gap: 10px;">
+      <a
+        href="https://github.com/fossceal/forms"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="auth-theme-toggle"
+        aria-label="View GitHub Repository"
+        title="GitHub Repository"
+        style="text-decoration: none; display: inline-flex; align-items: center; justify-content: center;"
+      >
+        <i class="fa-brands fa-github"></i>
+      </a>
       <button
         id="themeToggle"
         class="auth-theme-toggle"
@@ -430,17 +441,14 @@
 
     <!-- Footer -->
     <footer class="auth-footer">
-      <p>
-        &copy; <span id="currentYear"></span> KumoFumi Cloud Forms by Zeon. All
-        rights reserved.
-      </p>
-      <nav aria-label="Footer links" style="margin-top: 8px; display: flex; justify-content: center; gap: 16px; flex-wrap: wrap; font-size: 0.82rem;">
-        <a href="privacy.html" style="color: inherit; opacity: 0.8; text-decoration: none;">Privacy Policy</a>
-        <a href="terms.html" style="color: inherit; opacity: 0.8; text-decoration: none;">Terms of Service</a>
-        <a href="https://github.com/fossceal/forms" target="_blank" rel="noopener noreferrer" style="color: inherit; opacity: 0.8; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;">
-          <i class="fa-brands fa-github"></i> GitHub
-        </a>
+      <nav aria-label="Footer links" class="auth-footer-links">
+        <a href="privacy.html">Privacy Policy</a>
+        <span aria-hidden="true" class="auth-footer-dot">&middot;</span>
+        <a href="terms.html">Terms of Service</a>
       </nav>
+      <p class="auth-footer-copy">
+        &copy; <span id="currentYear"></span> KumoFumi by Zeon. All rights reserved.
+      </p>
     </footer>
 
     <script>

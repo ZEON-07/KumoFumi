@@ -111,7 +111,7 @@ function updateDesign() {
     } else if (design.formTitle && design.formTitle.trim() !== "") {
         document.title = design.formTitle;
     } else {
-        document.title = "Zeon Forms";
+        document.title = "KumoFumi";
     }
 
     // 2. Set Form Header Title (The actual text on the page)

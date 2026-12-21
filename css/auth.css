@@ -687,9 +687,41 @@
 .auth-footer {
   margin-top: 28px;
   text-align: center;
-  font-size: 0.8rem;
-  color: var(--text-muted, #94a3b8);
+  font-size: 0.78rem;
+  color: var(--text-muted, #71717a);
   z-index: 10;
+  width: 100%;
+  padding: 6px 16px 28px;
+  line-height: 1.6;
+}
+
+.auth-footer-links {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.auth-footer-links a {
+  color: var(--text-secondary, #a1a1aa);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 0.18s ease;
+}
+
+.auth-footer-links a:hover {
+  color: #22d3ee;
+  text-decoration: underline;
+}
+
+.auth-footer-dot {
+  opacity: 0.45;
+}
+
+.auth-footer-copy {
+  margin: 10px 0 0;
+  opacity: 0.75;
 }
 
 /* =========================================

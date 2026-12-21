@@ -169,7 +169,7 @@ function createMockKV() {
 }
 
 // Test Suite Setup
-describe('Role-Based Storage Policy for Zeon Forms', () => {
+describe('Role-Based Storage Policy for KumoFumi', () => {
 	const ADMIN_PASSWORD = 'super-secret-admin-pass-key-32chars!';
 	const JWT_SECRET = 'super-secret-jwt-signing-key-32chars!';
 	const DRIVE_ENCRYPTION_KEY = 'master-drive-encrypt-secret-32ch';
