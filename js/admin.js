@@ -1341,8 +1341,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!slug) return;
         const rawOwner = (btn.dataset.owner || "admin").trim().toLowerCase();
         const ownerSlug = rawOwner === "super admin" || rawOwner === "superadmin" || !rawOwner ? "admin" : rawOwner;
-        const isLocalStatic = /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) && window.location.port !== "8787";
-        const base = (isLocalStatic ? (API_BASE || window.location.origin) : window.location.origin).replace(/\/+$/, "");
+        const isLocalHost = /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname);
+        const base = (isLocalHost ? (API_BASE || window.location.origin) : "https://forms.ceal.in").replace(/\/+$/, "");
         const shortUrl = `${base}/${encodeURIComponent(ownerSlug)}/${encodeURIComponent(slug)}`;
         try {
           await navigator.clipboard.writeText(shortUrl);
