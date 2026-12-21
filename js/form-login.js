@@ -367,7 +367,7 @@ document.addEventListener("DOMContentLoaded", () => {
           localStorage.setItem("adminUsername", data.user?.username || (identifier || "Super Admin"));
         }
 
-        showFormAlert(signInAlert, "Login successful! Redirecting...", "success");
+        showFormAlert(signInAlert, "Login successful!", "success");
 
         let redirectUrl = sessionStorage.getItem("redirectAfterLogin") || "builder.html";
         sessionStorage.removeItem("redirectAfterLogin");
@@ -522,36 +522,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   /* =========================================
-     TERMS & PRIVACY POLICY MODALS
+     TERMS & PRIVACY POLICY LINKS
+     (Direct links to terms.html & privacy.html)
      ========================================= */
-
-  if (termsLink) {
-    termsLink.addEventListener("click", async (e) => {
-      e.preventDefault();
-      if (window.CustomDialog) {
-        await CustomDialog.alert(
-          "Zeon Forms Terms of Service:\n\n1. You are responsible for any forms created and data collected.\n2. Do not collect sensitive financial credentials or engage in phishing.\n3. Quota limits apply based on your subscription tier.\n4. Accounts in violation of security rules may be banned.",
-          "Terms of Service"
-        );
-      } else {
-        alert("Zeon Forms Terms of Service: Do not engage in phishing or illegal content. Quota limits apply based on your subscription tier.");
-      }
-    });
-  }
-
-  if (privacyLink) {
-    privacyLink.addEventListener("click", async (e) => {
-      e.preventDefault();
-      if (window.CustomDialog) {
-        await CustomDialog.alert(
-          "Zeon Forms Privacy Policy:\n\n1. Passwords are securely hashed with PBKDF2.\n2. Form responses and files belong to the form creator.\n3. We never sell or share user account data.\n4. Account and form data can be managed and deleted from your dashboard.",
-          "Privacy Policy"
-        );
-      } else {
-        alert("Zeon Forms Privacy Policy: Passwords are encrypted. We do not sell your personal data.");
-      }
-    });
-  }
 
   /* =========================================
      FORGOT PASSWORD & RESET PASSWORD MODALS

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="img/favicon.svg" />
+    <title>Privacy Policy | KumoFumi</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script src="js/dark-mode.js"></script>
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --text: #0f172a;
+        --muted: #475569;
+        --border: #e2e8f0;
+        --accent: #0891b2;
+      }
+      [data-theme="dark"] {
+        --bg: #09090b;
+        --card: #111114;
+        --text: #fafafa;
+        --muted: #a1a1aa;
+        --border: #27272a;
+        --accent: #22d3ee;
+      }
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.65;
+        padding: 32px 16px 64px;
+      }
+      .wrap {
+        max-width: 760px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px 32px;
+      }
+      .top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 24px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--border);
+        flex-wrap: wrap;
+      }
+      h1 { font-size: 1.6rem; font-weight: 700; }
+      h2 { font-size: 1.08rem; font-weight: 600; margin: 24px 0 8px; }
+      p, li { font-size: 0.94rem; color: var(--muted); }
+      ul { padding-left: 20px; margin: 8px 0; }
+      li { margin-bottom: 6px; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .meta { font-size: 0.82rem; color: var(--muted); margin-bottom: 18px; }
+      .back {
+        font-size: 0.88rem;
+        padding: 7px 14px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        color: var(--text);
+      }
+      .back:hover { text-decoration: none; border-color: var(--accent); }
+      footer {
+        max-width: 760px;
+        margin: 20px auto 0;
+        text-align: center;
+        font-size: 0.84rem;
+        color: var(--muted);
+        display: flex;
+        justify-content: center;
+        gap: 18px;
+        flex-wrap: wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <div class="top">
+        <h1>Privacy Policy</h1>
+        <a class="back" href="index.html">Back to KumoFumi</a>
+      </div>
+      <p class="meta">Last updated: December 2026</p>
+
+      <p>KumoFumi ("we", "our") is an open-source serverless form builder powered by Cloudflare Workers and D1. This policy explains what data we collect and how it is handled.</p>
+
+      <h2>1. Account Information</h2>
+      <ul>
+        <li>We store your name, username, email address, and a PBKDF2-hashed password in Cloudflare D1.</li>
+        <li>Passwords are never stored or logged in plain text.</li>
+        <li>Session authentication uses signed JWTs stored in HTTP-only cookies and local storage.</li>
+      </ul>
+
+      <h2>2. Forms &amp; Responses</h2>
+      <ul>
+        <li>Form schemas, settings, and text response records are stored in Cloudflare D1 so creators can view, filter, and export submissions.</li>
+        <li>When a creator enables <strong>Unique Field</strong> or <strong>Google Account</strong> duplicate protection, only a salted HMAC hash of the identifier is stored in <code>response_identities</code>.</li>
+      </ul>
+
+      <h2>3. Google Drive &amp; Google OAuth Data</h2>
+      <ul>
+        <li>Connecting Google Drive requests the narrow <code>https://www.googleapis.com/auth/drive.file</code> scope and <code>email</code> scope only.</li>
+        <li>KumoFumi can only create, read, and manage files and folders it creates inside your <code>KumoFumi Forms/</code> folder — it cannot browse your other Drive files.</li>
+        <li>OAuth refresh tokens are encrypted using AES-256-GCM before being stored in D1.</li>
+        <li>Google user data is used strictly to store form media/attachments, verify respondents, or reset passwords — never sold, shared with advertisers, or used to train AI models.</li>
+        <li>You may disconnect Google Drive at any time from your Account Dashboard, or revoke access in your Google Account security settings.</li>
+      </ul>
+
+      <h2>4. Data Retention &amp; Deletion</h2>
+      <p>You can delete individual forms, responses, or permanently deactivate your account from the <strong>Account Dashboard</strong>. Deleting your account immediately removes your stored Google Drive refresh token and invalidates active sessions.</p>
+
+      <h2>5. Open Source &amp; Self-Hosting</h2>
+      <p>KumoFumi is open source under the MIT License. You can inspect the complete source code at <a href="https://github.com/fossceal/forms" target="_blank" rel="noopener noreferrer">github.com/fossceal/forms</a>.</p>
+
+      <h2>6. Contact</h2>
+      <p>For privacy questions or data requests, contact <a href="mailto:mr.adhi125@gmail.com">mr.adhi125@gmail.com</a>.</p>
+    </main>
+
+    <footer>
+      <a href="privacy.html">Privacy Policy</a>
+      <a href="terms.html">Terms of Service</a>
+      <a href="https://github.com/fossceal/forms" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </footer>
+  </body>
+</html>
